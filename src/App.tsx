@@ -1,0 +1,283 @@
+import React, { useEffect, useState } from 'react';
+import { Disc3, Sliders } from 'lucide-react';
+import { audioEngine } from './audio/WebAudioEngine';
+import { CommercialModal } from './components/CommercialModal';
+import { DeviceBluetoothModal } from './components/DeviceBluetoothModal';
+import { KaraokeStage } from './components/KaraokeStage';
+import { PhoneMicModal } from './components/PhoneMicModal';
+import { SkinChassisLayout } from './components/SkinChassisLayout';
+import { SkinPickerModal } from './components/SkinPickerModal';
+import { ToneControlPanel } from './components/ToneControlPanel';
+import { TopBar } from './components/TopBar';
+import { UpdateModal } from './components/UpdateModal';
+import { getSkinById } from './data/skins';
+import { useStudioStore } from './store/useStudioStore';
+import type { AudioDeviceItem, MeterFrame, RecordingMode } from './types/audio';
+import { detectBluetoothHfpConflict } from './utils/bluetoothGuard';
+
+const INITIAL_METER: MeterFrame = {
+  micLevel: 0,
+  musicLevel: 0,
+  masterLevel: 0,
+  feedbackGuardActive: false,
+  spectrum: new Array(32).fill(0),
+};
+
+export function App() {
+  const { workingPreset, deviceProfile, activeSkinId, addRecording } = useStudioStore();
+  const skin = getSkinById(activeSkinId);
+
+  const [mobileTab, setMobileTab] = useState<'stage' | 'tone'>('stage');
+  const [micActive, setMicActive] = useState(false);
+  const [micError, setMicError] = useState<string | null>(null);
+  const [devices, setDevices] = useState<AudioDeviceItem[]>([]);
+
+  const [recording, setRecording] = useState(false);
+  const [recordMode, setRecordMode] = useState<RecordingMode>('mix');
+  const [recordElapsedSec, setRecordElapsedSec] = useState(0);
+
+  const [meterFrame, setMeterFrame] = useState<MeterFrame>(INITIAL_METER);
+  const [phoneMicOpen, setPhoneMicOpen] = useState(false);
+  const [phoneMicConnected, setPhoneMicConnected] = useState(false);
+  const [devicesOpen, setDevicesOpen] = useState(false);
+  const [skinsOpen, setSkinsOpen] = useState(false);
+  const [updateOpen, setUpdateOpen] = useState(false);
+  const [hasUpdate, setHasUpdate] = useState(false);
+  const [commercialOpen, setCommercialOpen] = useState(false);
+
+  // Sync TonePreset -> AudioEngine
+  useEffect(() => {
+    audioEngine.applyPreset(workingPreset);
+  }, [workingPreset]);
+
+  // Sync DeviceProfile -> AudioEngine
+  useEffect(() => {
+    void audioEngine.applyDeviceProfile(deviceProfile);
+  }, [deviceProfile]);
+
+  // Restart mic if input device or AEC changes while live
+  useEffect(() => {
+    if (!micActive) return;
+    void audioEngine
+      .startMic(deviceProfile.inputDeviceId, deviceProfile.aecEnabled)
+      .catch((err: unknown) => {
+        setMicError(err instanceof Error ? err.message : 'Không thể chuyển thiết bị micro.');
+      });
+  }, [deviceProfile.inputDeviceId, deviceProfile.aecEnabled]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Real-time MeterFrame polling
+  useEffect(() => {
+    let rafId = 0;
+    let lastTick = 0;
+    const loop = (ts: number) => {
+      if (ts - lastTick >= 50) {
+        setMeterFrame(audioEngine.getMeterFrame());
+        lastTick = ts;
+      }
+      rafId = window.requestAnimationFrame(loop);
+    };
+    rafId = window.requestAnimationFrame(loop);
+    return () => window.cancelAnimationFrame(rafId);
+  }, []);
+
+  // Recording timer
+  useEffect(() => {
+    if (!recording) {
+      setRecordElapsedSec(0);
+      return;
+    }
+    const id = window.setInterval(() => setRecordElapsedSec((s) => s + 1), 1000);
+    return () => window.clearInterval(id);
+  }, [recording]);
+
+  const refreshDevices = async () => {
+    try {
+      const list = await audioEngine.listAudioDevices();
+      setDevices(list);
+    } catch {
+      // Ignore before permission grant
+    }
+  };
+
+  useEffect(() => {
+    void refreshDevices();
+  }, []);
+
+  const handleToggleMic = async () => {
+    setMicError(null);
+    if (micActive) {
+      audioEngine.stopMic();
+      setMicActive(false);
+      return;
+    }
+    try {
+      await audioEngine.startMic(deviceProfile.inputDeviceId, deviceProfile.aecEnabled);
+      setMicActive(true);
+      await refreshDevices();
+    } catch (err: unknown) {
+      setMicError(
+        err instanceof Error
+          ? err.message
+          : 'Không thể bật Micro. Hãy kiểm tra quyền Micro trên trình duyệt.'
+      );
+      setMicActive(false);
+    }
+  };
+
+  const handleToggleRecord = async () => {
+    if (recording) {
+      const result = await audioEngine.stopRecording();
+      setRecording(false);
+      if (result) {
+        const url = URL.createObjectURL(result.blob);
+        const now = new Date();
+        const label = `Bản thu ${now.getHours().toString().padStart(2, '0')}:${now
+          .getMinutes()
+          .toString()
+          .padStart(2, '0')}`;
+        addRecording({
+          id: `rec-${Date.now()}`,
+          name: label,
+          mode: recordMode,
+          durationSec: result.durationSec,
+          createdAt: now.toISOString(),
+          presetName: workingPreset.name,
+          ampModel: workingPreset.ampModel,
+          mimeType: result.mimeType,
+          url,
+          sizeBytes: result.blob.size,
+        });
+      }
+      return;
+    }
+
+    try {
+      await audioEngine.startRecording(recordMode);
+      setRecording(true);
+    } catch (err: unknown) {
+      setMicError(err instanceof Error ? err.message : 'Không thể bắt đầu thu âm.');
+    }
+  };
+
+  const selectedInput = devices.find(
+    (d) => d.kind === 'audioinput' && d.deviceId === deviceProfile.inputDeviceId
+  );
+  const selectedOutput = devices.find(
+    (d) => d.kind === 'audiooutput' && d.deviceId === deviceProfile.outputDeviceId
+  );
+  const hfpConflict = detectBluetoothHfpConflict(selectedInput, selectedOutput);
+
+  return (
+    <div
+      className={`flex min-h-screen lg:h-screen lg:overflow-hidden flex-col transition-colors duration-200 pb-14 lg:pb-0 ${skin.appBgClass}`}
+    >
+      <TopBar
+        skin={skin}
+        micActive={micActive || phoneMicConnected}
+        phoneMicConnected={phoneMicConnected}
+        hasUpdate={hasUpdate}
+        micError={micError}
+        recording={recording}
+        recordElapsedSec={recordElapsedSec}
+        feedbackGuardActive={meterFrame.feedbackGuardActive}
+        hasHfpConflict={hfpConflict.hasConflict}
+        hfpMessage={hfpConflict.message}
+        onToggleMic={() => void handleToggleMic()}
+        onToggleRecord={() => void handleToggleRecord()}
+        onOpenPhoneMic={() => setPhoneMicOpen(true)}
+        onOpenDevices={() => {
+          void refreshDevices();
+          setDevicesOpen(true);
+        }}
+        onOpenSkins={() => setSkinsOpen(true)}
+        onOpenUpdate={() => setUpdateOpen(true)}
+        onOpenCommercial={() => setCommercialOpen(true)}
+      />
+
+      {/* 10 Unique Classic-Player Chassis & Layout Shapes */}
+      <SkinChassisLayout
+        skin={skin}
+        meterFrame={meterFrame}
+        presetName={workingPreset.name}
+        mobileTab={mobileTab}
+        stageNode={
+          <KaraokeStage
+            meterFrame={meterFrame}
+            skin={skin}
+            onOpenSources={() => {
+              void refreshDevices();
+              setDevicesOpen(true);
+            }}
+          />
+        }
+        toneNode={
+          <ToneControlPanel
+            skin={skin}
+            autoTuneStatus={meterFrame.autoTuneStatus}
+            recording={recording}
+            recordMode={recordMode}
+            recordElapsedSec={recordElapsedSec}
+            onChangeRecordMode={setRecordMode}
+            onToggleRecord={() => void handleToggleRecord()}
+            onOpenDevices={() => {
+              void refreshDevices();
+              setDevicesOpen(true);
+            }}
+          />
+        }
+      />
+
+      {/* Mobile / Android Bottom 2-Tab Bar */}
+      <nav
+        className={`fixed bottom-0 left-0 right-0 z-40 grid grid-cols-2 border-t backdrop-blur-xl lg:hidden ${skin.headerClass}`}
+      >
+        <button
+          type="button"
+          onClick={() => setMobileTab('stage')}
+          className={`flex items-center justify-center gap-2 py-3.5 text-xs font-bold ${
+            mobileTab === 'stage' ? skin.accentTextClass : skin.textMutedClass
+          }`}
+        >
+          <Disc3 className="h-4 w-4" />
+          Sân Khấu Karaoke
+        </button>
+        <button
+          type="button"
+          onClick={() => setMobileTab('tone')}
+          className={`flex items-center justify-center gap-2 py-3.5 text-xs font-bold ${
+            mobileTab === 'tone' ? skin.accentTextClass : skin.textMutedClass
+          }`}
+        >
+          <Sliders className="h-4 w-4" />
+          Tone & Âm Ly
+        </button>
+      </nav>
+
+      <PhoneMicModal
+        open={phoneMicOpen}
+        onConnectionChange={setPhoneMicConnected}
+        onClose={() => setPhoneMicOpen(false)}
+      />
+
+      <SkinPickerModal open={skinsOpen} onClose={() => setSkinsOpen(false)} />
+
+      <DeviceBluetoothModal
+        open={devicesOpen}
+        devices={devices}
+        supportsOutputSelection={audioEngine.supportsOutputSelection()}
+        onRefreshDevices={() => void refreshDevices()}
+        onClose={() => setDevicesOpen(false)}
+      />
+
+      <UpdateModal
+        open={updateOpen}
+        onUpdateFound={setHasUpdate}
+        onClose={() => setUpdateOpen(false)}
+      />
+
+      <CommercialModal open={commercialOpen} onClose={() => setCommercialOpen(false)} />
+    </div>
+  );
+}
+
+export default App;

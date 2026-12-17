@@ -1,0 +1,96 @@
+name: Build & Release MRT LIVES STUDIO (Windows + Android)
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release version tag (e.g. v1.0.1)'
+        required: true
+        default: 'v1.0.1'
+
+permissions:
+  contents: write
+
+jobs:
+  test:
+    name: Run Unit Tests (JS + Rust)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm test
+
+  release-windows:
+    name: Build Windows (.exe / .msi)
+    needs: test
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+      - run: npm ci
+      - name: Build Tauri Windows Release
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tagName: ${{ github.ref_name }}
+          releaseName: 'MRT LIVES STUDIO ${{ github.ref_name }}'
+          releaseBody: |
+            ## MRT LIVES STUDIO ${{ github.ref_name }}
+            - **Windows PC**: Tải file `.exe` (NSIS) hoặc `.msi` bên dưới.
+            - **Android / Android TV**: Tải file `MRT-LIVES-STUDIO-Android.apk` bên dưới.
+          releaseDraft: false
+          prerelease: false
+
+  release-android:
+    name: Build Android (.apk)
+    needs: [test, release-windows]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+      - name: Install Android NDK
+        run: sdkmanager "ndk;27.2.12479018"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+      - run: npm ci
+      - name: Build Android APK (aarch64)
+        env:
+          ANDROID_HOME: ${{ env.ANDROID_SDK_ROOT }}
+          NDK_HOME: ${{ env.ANDROID_SDK_ROOT }}/ndk/27.2.12479018
+        run: |
+          npx tauri android init --skip-targets-install || true
+          npx tauri android build --apk --target aarch64
+      - name: Sign & Rename APK
+        run: |
+          APK_IN="src-tauri/gen/android/app/build/outputs/apk/universal/release/app-universal-release-unsigned.apk"
+          keytool -genkeypair -v -keystore mrt-ci.keystore -alias mrt -keyalg RSA -keysize 2048 -validity 10000 -storepass mrtlives -keypass mrtlives -dname "CN=MRT LIVES STUDIO, OU=Audio, O=MRT, L=HCM, C=VN"
+          BUILD_TOOLS=$(ls -d "$ANDROID_SDK_ROOT"/build-tools/* | sort -V | tail -n 1)
+          "$BUILD_TOOLS/zipalign" -f 4 "$APK_IN" aligned.apk
+          "$BUILD_TOOLS/apksigner" sign --ks mrt-ci.keystore --ks-key-alias mrt --ks-pass pass:mrtlives --key-pass pass:mrtlives --out MRT-LIVES-STUDIO-Android.apk aligned.apk
+      - name: Upload APK to GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: MRT-LIVES-STUDIO-Android.apk
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

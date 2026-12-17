@@ -1,0 +1,143 @@
+@import "tailwindcss";
+
+@layer base {
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: #27272a #09090b;
+  }
+
+  body {
+    font-family: 'Inter', 'Segoe UI', system-ui, -apple-system, sans-serif;
+    background-color: #09090b;
+    color: #f4f4f5;
+  }
+}
+
+/* Modern sleek range slider */
+input[type='range'].studio-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  background: transparent;
+  cursor: pointer;
+}
+
+input[type='range'].studio-slider::-webkit-slider-runnable-track {
+  height: 6px;
+  border-radius: 9999px;
+  background: rgba(255, 255, 255, 0.14);
+}
+
+input[type='range'].studio-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 18px;
+  height: 18px;
+  margin-top: -6px;
+  border-radius: 9999px;
+  background: #f59e0b;
+  border: 3px solid #18181b;
+  box-shadow: 0 2px 12px rgba(245, 158, 11, 0.4);
+  transition: transform 0.12s ease, background-color 0.12s ease;
+}
+
+input[type='range'].studio-slider::-webkit-slider-thumb:hover {
+  transform: scale(1.15);
+  background: #fbbf24;
+}
+
+input[type='range'].studio-slider-lg::-webkit-slider-runnable-track {
+  height: 8px;
+  border-radius: 9999px;
+  background: rgba(255, 255, 255, 0.14);
+}
+
+input[type='range'].studio-slider-lg::-webkit-slider-thumb {
+  width: 22px;
+  height: 22px;
+  margin-top: -7px;
+}
+
+input[type='range'].studio-slider-white::-webkit-slider-thumb {
+  background: #f4f4f5;
+  box-shadow: 0 2px 10px rgba(255, 255, 255, 0.25);
+}
+
+/* ==================== CLASSIC PLAYER SKIN CHASSIS STYLES ==================== */
+
+/* 2. Winamp Classic 3D metallic bevel */
+.skin-winamp-chassis {
+  background: linear-gradient(180deg, #3b4252 0%, #232833 100%);
+  border: 2px solid #59657d;
+  box-shadow:
+    inset 1px 1px 0 rgba(255, 255, 255, 0.35),
+    inset -2px -2px 0 rgba(0, 0, 0, 0.65),
+    0 20px 50px rgba(0, 0, 0, 0.75);
+}
+
+.skin-winamp-lcd {
+  background: #040d08;
+  border: 2px inset #1c2430;
+  box-shadow: inset 0 0 18px rgba(0, 255, 102, 0.15);
+  font-family: 'Consolas', 'Courier New', monospace;
+}
+
+/* 3. Jarguar Brushed Metal Faceplate */
+.skin-brushed-gold {
+  background-color: #171411;
+  background-image: repeating-linear-gradient(
+    90deg,
+    rgba(255, 255, 255, 0.015) 0px,
+    rgba(255, 255, 255, 0.015) 1px,
+    transparent 1px,
+    transparent 3px
+  );
+  border: 2px solid rgba(234, 179, 8, 0.45);
+  box-shadow:
+    inset 0 1px 0 rgba(254, 240, 138, 0.2),
+    0 25px 60px rgba(0, 0, 0, 0.8);
+}
+
+/* 5. WMP 9/10 Liquid Chrome Capsule */
+.skin-wmp-capsule {
+  background: linear-gradient(160deg, #1d2c48 0%, #0d1629 45%, #17253e 100%);
+  border: 2px solid rgba(147, 197, 253, 0.35);
+  box-shadow:
+    inset 0 2px 12px rgba(191, 219, 254, 0.2),
+    inset 0 -8px 24px rgba(2, 6, 23, 0.8),
+    0 24px 60px rgba(37, 99, 235, 0.25);
+}
+
+/* 7. Boombox Speaker Grille Pattern */
+.skin-speaker-grille {
+  background-image: radial-gradient(rgba(255, 255, 255, 0.14) 1.5px, transparent 1.5px);
+  background-size: 7px 7px;
+  box-shadow:
+    inset 0 0 30px rgba(0, 0, 0, 0.9),
+    0 0 0 3px rgba(249, 115, 22, 0.35);
+}
+
+/* 9. Cyberpunk Sci-Fi Chamfered Polygon */
+.skin-chamfer {
+  clip-path: polygon(
+    24px 0,
+    100% 0,
+    100% calc(100% - 24px),
+    calc(100% - 24px) 100%,
+    0 100%,
+    0 24px
+  );
+}
+
+/* Slow vinyl spin for Braun Daylight skin */
+@keyframes vinyl-spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.animate-vinyl-slow {
+  animation: vinyl-spin 12s linear infinite;
+}
