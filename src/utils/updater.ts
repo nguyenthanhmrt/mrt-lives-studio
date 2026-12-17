@@ -1,7 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { isNativeTauriApp } from './nativeBridge';
 
-export const APP_VERSION = '1.0.2';
+export const APP_VERSION = '1.0.3';
 const GITHUB_REPO_STORAGE_KEY = 'mrt_github_repo_v1';
 export const DEFAULT_GITHUB_REPO = 'nguyenthanhmrt/mrt-lives-studio';
 

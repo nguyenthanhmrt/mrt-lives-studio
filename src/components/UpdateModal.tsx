@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   CheckCircle2,
   CloudDownload,
@@ -6,6 +6,7 @@ import {
   GitBranch,
   Loader2,
   RefreshCw,
+  Smartphone,
   X,
 } from 'lucide-react';
 import {
@@ -15,28 +16,76 @@ import {
   type UpdateCheckResult,
 } from '../utils/updater';
 
+interface AndroidUpdaterBridge {
+  isAvailable: () => boolean;
+  downloadAndInstall: (apkUrl: string) => void;
+}
+
+declare global {
+  interface Window {
+    MrtAndroidUpdater?: AndroidUpdaterBridge;
+    __onAndroidUpdateProgress?: (percent: number, state: string, message: string) => void;
+  }
+}
+
 interface UpdateModalProps {
   open: boolean;
-  onUpdateFound: (hasUpdate: boolean) => void;
+  initialResult?: UpdateCheckResult | null;
+  onUpdateFound: (result: UpdateCheckResult) => void;
   onClose: () => void;
 }
 
-export const UpdateModal: React.FC<UpdateModalProps> = ({ open, onUpdateFound, onClose }) => {
+export const UpdateModal: React.FC<UpdateModalProps> = ({
+  open,
+  initialResult,
+  onUpdateFound,
+  onClose,
+}) => {
   const [repo, setRepo] = useState<string>(() => getSavedGithubRepo());
   const [checking, setChecking] = useState(false);
-  const [result, setResult] = useState<UpdateCheckResult | null>(null);
+  const [result, setResult] = useState<UpdateCheckResult | null>(initialResult ?? null);
   const [error, setError] = useState<string | null>(null);
 
-  if (!open) return null;
+  // Native Android download & install progress
+  const [androidProgress, setAndroidProgress] = useState<{
+    percent: number;
+    state: string;
+    message: string;
+  } | null>(null);
+
+  const hasAndroidNativeUpdater = Boolean(
+    typeof window !== 'undefined' && window.MrtAndroidUpdater?.isAvailable?.()
+  );
+
+  useEffect(() => {
+    if (initialResult) setResult(initialResult);
+  }, [initialResult]);
+
+  useEffect(() => {
+    window.__onAndroidUpdateProgress = (percent, state, message) => {
+      setAndroidProgress({ percent, state, message });
+    };
+    return () => {
+      delete window.__onAndroidUpdateProgress;
+    };
+  }, []);
+
+  // Auto-check once when opened if no result yet
+  useEffect(() => {
+    if (open && !result && !checking) {
+      void handleCheck();
+    }
+  }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const handleCheck = async (e?: React.FormEvent) => {
     e?.preventDefault();
     setChecking(true);
     setError(null);
+    setAndroidProgress(null);
     try {
       const res = await checkGithubUpdate(repo);
       setResult(res);
-      onUpdateFound(res.hasUpdate);
+      onUpdateFound(res);
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Không thể kiểm tra cập nhật từ GitHub.');
       setResult(null);
@@ -45,9 +94,20 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({ open, onUpdateFound, o
     }
   };
 
+  const handleAndroidAutoInstall = (apkUrl: string) => {
+    setError(null);
+    setAndroidProgress({ percent: 1, state: 'downloading', message: 'Đang khởi chạy tải APK...' });
+    window.MrtAndroidUpdater?.downloadAndInstall(apkUrl);
+  };
+
+  if (!open) return null;
+
+  const isDownloadingAndroid =
+    androidProgress?.state === 'downloading' || androidProgress?.state === 'installing';
+
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-md">
-      <div className="relative max-h-[90vh] w-full max-w-xl overflow-y-auto rounded-3xl border border-white/10 bg-zinc-900 p-6 shadow-2xl space-y-5">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-3 backdrop-blur-md">
+      <div className="relative max-h-[88dvh] w-full max-w-xl overflow-y-auto rounded-3xl border border-white/10 bg-zinc-900 p-5 shadow-2xl space-y-4">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-3">
             <div className="flex h-10 w-10 items-center justify-center rounded-2xl bg-emerald-500/20 text-emerald-400">
@@ -58,7 +118,8 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({ open, onUpdateFound, o
                 Cập Nhật Tự Động Từ GitHub
               </h2>
               <p className="text-xs text-zinc-400">
-                Phiên bản hiện tại: <strong className="text-amber-300">v{APP_VERSION}</strong> • Hỗ trợ Windows & Android
+                Hiện tại: <strong className="text-amber-300">v{APP_VERSION}</strong>
+                {hasAndroidNativeUpdater ? ' • Tự tải & cài đặt trực tiếp trên Android' : ' • Windows & Android'}
               </p>
             </div>
           </div>
@@ -82,7 +143,7 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({ open, onUpdateFound, o
               type="text"
               value={repo}
               onChange={(e) => setRepo(e.target.value)}
-              placeholder="vd: ten-github-cua-ban/mrt-lives-studio"
+              placeholder="nguyenthanhmrt/mrt-lives-studio"
               className="w-full rounded-xl border border-white/10 bg-zinc-950 px-3 py-2 font-mono text-xs text-white outline-none focus:border-emerald-400"
             />
             <button
@@ -103,6 +164,34 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({ open, onUpdateFound, o
         {error && (
           <div className="rounded-2xl border border-rose-500/40 bg-rose-500/10 p-3 text-xs text-rose-300">
             {error}
+          </div>
+        )}
+
+        {/* Native Android Live Download Progress Bar */}
+        {androidProgress && (
+          <div
+            className={`rounded-2xl border p-3.5 space-y-2 text-xs ${
+              androidProgress.state === 'error'
+                ? 'border-rose-500/40 bg-rose-500/10 text-rose-300'
+                : androidProgress.state === 'permission'
+                  ? 'border-amber-500/40 bg-amber-500/10 text-amber-200'
+                  : 'border-emerald-500/40 bg-emerald-500/10 text-emerald-200'
+            }`}
+          >
+            <div className="flex items-center justify-between font-bold">
+              <span>{androidProgress.message}</span>
+              {androidProgress.percent > 0 && (
+                <span className="font-mono">{androidProgress.percent}%</span>
+              )}
+            </div>
+            {androidProgress.percent > 0 && (
+              <div className="h-2 w-full overflow-hidden rounded-full bg-black/40">
+                <div
+                  className="h-full rounded-full bg-emerald-400 transition-all duration-150"
+                  style={{ width: `${androidProgress.percent}%` }}
+                />
+              </div>
+            )}
           </div>
         )}
 
@@ -144,21 +233,40 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({ open, onUpdateFound, o
             </div>
 
             {result.recommendedAsset && (
-              <a
-                href={result.recommendedAsset.downloadUrl}
-                target="_blank"
-                rel="noreferrer"
-                className="flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-500 py-2.5 text-xs font-extrabold text-zinc-950 hover:bg-emerald-400"
-              >
-                <CloudDownload className="h-4 w-4" />
-                Tải bản cập nhật cho máy này ({result.recommendedAsset.name})
-              </a>
+              hasAndroidNativeUpdater &&
+              result.recommendedAsset.name.toLowerCase().endsWith('.apk') ? (
+                <button
+                  type="button"
+                  disabled={isDownloadingAndroid}
+                  onClick={() => handleAndroidAutoInstall(result.recommendedAsset!.downloadUrl)}
+                  className="flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-500 py-3 text-xs font-extrabold text-zinc-950 hover:bg-emerald-400 disabled:opacity-60 cursor-pointer"
+                >
+                  {isDownloadingAndroid ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : (
+                    <Smartphone className="h-4 w-4" />
+                  )}
+                  {isDownloadingAndroid
+                    ? 'Đang tải & chuẩn bị cài đặt...'
+                    : `Tải & Tự Cài Đặt Ngay (${result.recommendedAsset.name})`}
+                </button>
+              ) : (
+                <a
+                  href={result.recommendedAsset.downloadUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-500 py-2.5 text-xs font-extrabold text-zinc-950 hover:bg-emerald-400"
+                >
+                  <CloudDownload className="h-4 w-4" />
+                  Tải bản cập nhật ({result.recommendedAsset.name})
+                </a>
+              )
             )}
 
             {result.allAssets.length > 0 && (
               <div className="space-y-1 pt-1">
                 <div className="text-[10px] font-bold uppercase tracking-wider text-zinc-400">
-                  Tất cả tệp cài đặt trong bản phát hành:
+                  Tất cả tệp cài đặt:
                 </div>
                 <div className="flex flex-wrap gap-1.5">
                   {result.allAssets.map((a) => (
@@ -181,25 +289,6 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({ open, onUpdateFound, o
             </div>
           </div>
         )}
-
-        {/* CI/CD GitHub Auto-Release Instructions */}
-        <div className="rounded-2xl border border-white/10 bg-zinc-950/70 p-4 space-y-2 text-xs text-zinc-300">
-          <div className="font-bold text-amber-300">
-            Quy trình tự động build & cập nhật khi đẩy lên GitHub:
-          </div>
-          <p className="text-[11px] text-zinc-400">
-            Mình đã tạo sẵn workflow <code className="text-cyan-300">.github/workflows/release.yml</code>. Mỗi khi bạn muốn tung bản cập nhật mới cho cả PC Windows và điện thoại Android, chỉ cần chạy:
-          </p>
-          <pre className="overflow-x-auto rounded-xl bg-black/70 p-2.5 font-mono text-[11px] text-emerald-300">
-{`git add .
-git commit -m "release: v1.0.1"
-git tag v1.0.1
-git push origin main --tags`}
-          </pre>
-          <p className="text-[11px] text-zinc-400">
-            GitHub Actions sẽ tự động chạy test, build file <strong>.exe / .msi</strong> + <strong>Android .apk</strong> và đăng lên mục Releases — người dùng bấm <strong>Cập nhật</strong> trong app sẽ thấy ngay!
-          </p>
-        </div>
       </div>
     </div>
   );

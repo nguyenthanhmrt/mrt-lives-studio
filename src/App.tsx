@@ -14,6 +14,11 @@ import { getSkinById } from './data/skins';
 import { useStudioStore } from './store/useStudioStore';
 import type { AudioDeviceItem, MeterFrame, RecordingMode } from './types/audio';
 import { detectBluetoothHfpConflict } from './utils/bluetoothGuard';
+import {
+  checkGithubUpdate,
+  getSavedGithubRepo,
+  type UpdateCheckResult,
+} from './utils/updater';
 
 const INITIAL_METER: MeterFrame = {
   micLevel: 0,
@@ -42,8 +47,23 @@ export function App() {
   const [devicesOpen, setDevicesOpen] = useState(false);
   const [skinsOpen, setSkinsOpen] = useState(false);
   const [updateOpen, setUpdateOpen] = useState(false);
-  const [hasUpdate, setHasUpdate] = useState(false);
+  const [updateResult, setUpdateResult] = useState<UpdateCheckResult | null>(null);
+  const [updateBannerDismissed, setUpdateBannerDismissed] = useState(false);
   const [commercialOpen, setCommercialOpen] = useState(false);
+
+  // Automatic silent background update check on app startup (Android + Windows)
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      void checkGithubUpdate(getSavedGithubRepo())
+        .then((res) => {
+          setUpdateResult(res);
+        })
+        .catch(() => {
+          // Silent ignore if offline
+        });
+    }, 2200);
+    return () => window.clearTimeout(timer);
+  }, []);
 
   // Sync TonePreset -> AudioEngine
   useEffect(() => {
@@ -175,7 +195,7 @@ export function App() {
         skin={skin}
         micActive={micActive || phoneMicConnected}
         phoneMicConnected={phoneMicConnected}
-        hasUpdate={hasUpdate}
+        hasUpdate={Boolean(updateResult?.hasUpdate)}
         micError={micError}
         recording={recording}
         recordElapsedSec={recordElapsedSec}
@@ -193,6 +213,33 @@ export function App() {
         onOpenUpdate={() => setUpdateOpen(true)}
         onOpenCommercial={() => setCommercialOpen(true)}
       />
+
+      {/* Automatic Update Available Banner (pops up automatically on Android & Windows) */}
+      {updateResult?.hasUpdate && !updateBannerDismissed && (
+        <div className="shrink-0 border-b border-emerald-500/30 bg-emerald-950/80 px-4 py-2 text-xs text-emerald-100">
+          <div className="mx-auto flex max-w-[1600px] items-center justify-between gap-2">
+            <span className="font-semibold">
+              🚀 Đã có bản mới <strong>v{updateResult.latestVersion}</strong> trên GitHub!
+            </span>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => setUpdateOpen(true)}
+                className="rounded-full bg-emerald-400 px-3 py-1 text-[11px] font-extrabold text-zinc-950 hover:bg-emerald-300 cursor-pointer"
+              >
+                Cập nhật ngay
+              </button>
+              <button
+                type="button"
+                onClick={() => setUpdateBannerDismissed(true)}
+                className="rounded-full bg-white/10 px-2.5 py-1 text-[11px] text-emerald-200 hover:bg-white/20 cursor-pointer"
+              >
+                Để sau
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* 10 Unique Classic-Player Chassis & Layout Shapes */}
       <SkinChassisLayout
@@ -291,7 +338,8 @@ export function App() {
 
       <UpdateModal
         open={updateOpen}
-        onUpdateFound={setHasUpdate}
+        initialResult={updateResult}
+        onUpdateFound={(res) => setUpdateResult(res)}
         onClose={() => setUpdateOpen(false)}
       />
 
