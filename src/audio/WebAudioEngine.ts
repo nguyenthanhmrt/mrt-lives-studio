@@ -42,6 +42,8 @@ export class WebAudioEngine implements IAudioEngine {
   private remoteMicStream: MediaStream | null = null;
   private remoteMicSource: MediaStreamAudioSourceNode | null = null;
   private remoteMicKeepaliveEl: HTMLAudioElement | null = null;
+  private remotePcmNode: AudioWorkletNode | null = null;
+  private remotePcmActive = false;
   private micGainNode: GainNode | null = null;
 
   // Aux / Line-In / Mic 2 source
@@ -429,7 +431,8 @@ export class WebAudioEngine implements IAudioEngine {
   isMicActive(): boolean {
     return Boolean(
       (this.micStream && this.micStream.active) ||
-        (this.remoteMicStream && this.remoteMicStream.active)
+        (this.remoteMicStream && this.remoteMicStream.active) ||
+        this.remotePcmActive
     );
   }
 
@@ -479,7 +482,51 @@ export class WebAudioEngine implements IAudioEngine {
   }
 
   isRemoteMicActive(): boolean {
-    return Boolean(this.remoteMicStream && this.remoteMicStream.active);
+    return Boolean((this.remoteMicStream && this.remoteMicStream.active) || this.remotePcmActive);
+  }
+
+  async startRemotePcmMic(): Promise<void> {
+    await this.init();
+    if (!this.ctx || !this.micGainNode || !this.micMonitorGain) return;
+    this.stopRemotePcmMic();
+
+    if (this.ctx.audioWorklet) {
+      await this.ctx.audioWorklet.addModule('/remote-mic-player.js');
+      const node = new AudioWorkletNode(this.ctx, 'remote-mic-player', {
+        numberOfInputs: 0,
+        numberOfOutputs: 1,
+        outputChannelCount: [2],
+      });
+      node.connect(this.micGainNode);
+      this.remotePcmNode = node;
+    }
+
+    this.remotePcmActive = true;
+    this.feedbackGuardActive = false;
+    this.highMicFrames = 0;
+
+    const now = this.ctx.currentTime;
+    const targetMon = this.currentDevice.micMonitorMuted ? 0 : this.currentDevice.micMonitorVolume;
+    this.micMonitorGain.gain.cancelScheduledValues(now);
+    this.micMonitorGain.gain.setValueAtTime(0, now);
+    this.micMonitorGain.gain.linearRampToValueAtTime(targetMon, now + 0.35);
+  }
+
+  pushRemotePcmChunk(pcmInt16: Int16Array): void {
+    if (!this.remotePcmActive || !this.remotePcmNode) return;
+    this.remotePcmNode.port.postMessage(pcmInt16);
+  }
+
+  stopRemotePcmMic(): void {
+    if (this.remotePcmNode) {
+      this.remotePcmNode.port.postMessage('reset');
+      this.remotePcmNode.disconnect();
+      this.remotePcmNode = null;
+    }
+    this.remotePcmActive = false;
+    if (!this.isMicActive() && this.ctx && this.micMonitorGain) {
+      this.micMonitorGain.gain.setTargetAtTime(0, this.ctx.currentTime, 0.02);
+    }
   }
 
   async startAuxInput(deviceId?: string, routeThroughVang = false): Promise<void> {
@@ -1427,6 +1474,7 @@ export class WebAudioEngine implements IAudioEngine {
   dispose(): void {
     this.stopMic();
     this.disconnectRemoteMicStream();
+    this.stopRemotePcmMic();
     this.stopAuxInput();
     this.stopSystemAudioCapture();
     this.pauseDemo();

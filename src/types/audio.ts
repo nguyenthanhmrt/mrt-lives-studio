@@ -180,9 +180,12 @@ export interface IAudioEngine {
   stopMic(): void;
   isMicActive(): boolean;
 
-  // Wireless Phone Mic via WebRTC LAN stream
+  // Wireless Phone Mic (WebRTC or Direct WebSocket PCM stream)
   connectRemoteMicStream(stream: MediaStream): Promise<void>;
   disconnectRemoteMicStream(): void;
+  startRemotePcmMic(): Promise<void>;
+  pushRemotePcmChunk(pcmInt16: Int16Array): void;
+  stopRemotePcmMic(): void;
   isRemoteMicActive(): boolean;
 
   // Multi-source inputs: Mic 2 / Line-In / Instrument + PC/Laptop System Audio

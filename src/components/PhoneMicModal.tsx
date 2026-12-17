@@ -9,6 +9,7 @@ import {
   Radio,
   RefreshCw,
   Smartphone,
+  Usb,
   Wifi,
   X,
 } from 'lucide-react';
@@ -45,23 +46,19 @@ export const PhoneMicModal: React.FC<PhoneMicModalProps> = ({
     isLikelyAndroid() ? 'sender' : 'receiver'
   );
 
-  // ==================== PC RECEIVER STATE ====================
+  // ==================== PC RECEIVER STATE (WebSocket PCM) ====================
   const [roomCode, setRoomCode] = useState<string>(() => makeRoomCode());
   const [pcLanIp, setPcLanIp] = useState<string>('');
-  const [pcSignalingPort, setPcSignalingPort] = useState<number>(5173);
+  const [pcPort, setPcPort] = useState<number>(5173);
   const [phoneUrl, setPhoneUrl] = useState<string>('');
   const [qrDataUrl, setQrDataUrl] = useState<string>('');
-  const [recvStatus, setRecvStatus] = useState<'idle' | 'waiting' | 'connecting' | 'connected'>(
-    'idle'
-  );
+  const [recvStatus, setRecvStatus] = useState<'idle' | 'waiting' | 'connected'>('idle');
   const [copied, setCopied] = useState(false);
   const [errMsg, setErrMsg] = useState<string | null>(null);
 
-  const pcRecvRef = useRef<RTCPeerConnection | null>(null);
-  const recvPollRef = useRef<number | null>(null);
-  const handledOfferSdpRef = useRef<string | null>(null);
+  const pcWsRef = useRef<WebSocket | null>(null);
 
-  // ==================== ANDROID SENDER STATE ====================
+  // ==================== ANDROID SENDER STATE (WebSocket PCM) ====================
   const [targetIp, setTargetIp] = useState<string>(
     () => localStorage.getItem(LAST_PC_IP_KEY) || '192.168.1.178'
   );
@@ -71,28 +68,24 @@ export const PhoneMicModal: React.FC<PhoneMicModalProps> = ({
   const [targetRoom, setTargetRoom] = useState<string>('MRT1');
   const [senderStatus, setSenderStatus] = useState<'idle' | 'connecting' | 'connected'>('idle');
   const [senderMuted, setSenderMuted] = useState(false);
-  const [senderGain, setSenderGain] = useState(1.25);
+  const [senderGain, setSenderGain] = useState(1.3);
   const [senderLevel, setSenderLevel] = useState(0);
+  const [pingResult, setPingResult] = useState<string | null>(null);
 
-  const senderPcRef = useRef<RTCPeerConnection | null>(null);
+  const senderWsRef = useRef<WebSocket | null>(null);
   const senderStreamRef = useRef<MediaStream | null>(null);
   const senderCtxRef = useRef<AudioContext | null>(null);
-  const senderGainNodeRef = useRef<GainNode | null>(null);
-  const senderPollRef = useRef<number | null>(null);
-  const senderRafRef = useRef<number>(0);
+  const senderProcRef = useRef<ScriptProcessorNode | null>(null);
+  const senderGainValRef = useRef<number>(1.3);
+  const senderMutedRef = useRef<boolean>(false);
 
-  // ==================== PC RECEIVER LOGIC ====================
+  // ==================== PC RECEIVER LOGIC (Direct PCM over WebSocket) ====================
   const stopReceiver = (keepIdle = false) => {
-    if (recvPollRef.current) {
-      window.clearInterval(recvPollRef.current);
-      recvPollRef.current = null;
+    if (pcWsRef.current) {
+      pcWsRef.current.close();
+      pcWsRef.current = null;
     }
-    if (pcRecvRef.current) {
-      pcRecvRef.current.close();
-      pcRecvRef.current = null;
-    }
-    handledOfferSdpRef.current = null;
-    audioEngine.disconnectRemoteMicStream();
+    audioEngine.stopRemotePcmMic();
     onConnectionChange(false);
     if (keepIdle) setRecvStatus('idle');
   };
@@ -103,7 +96,7 @@ export const PhoneMicModal: React.FC<PhoneMicModalProps> = ({
     setRecvStatus('waiting');
 
     try {
-      let apiBase = '';
+      let wsUrl = '';
       let displayIp = '127.0.0.1';
       let sigPort = 5173;
       let qrTargetUrl = '';
@@ -112,8 +105,8 @@ export const PhoneMicModal: React.FC<PhoneMicModalProps> = ({
         const runtime = await getNativeRuntimeInfo();
         displayIp = runtime?.lanIp || '192.168.1.178';
         sigPort = runtime?.signalingPort || 5175;
-        apiBase = `http://127.0.0.1:${sigPort}`;
-        qrTargetUrl = `http://${displayIp}:${sigPort}/?room=${encodeURIComponent(code)}`;
+        wsUrl = `ws://127.0.0.1:${sigPort}/ws-mic?room=${encodeURIComponent(code)}&role=pc`;
+        qrTargetUrl = `http://${displayIp}:${sigPort}`;
       } else {
         const infoResp = await fetch('/api/phone-mic/info');
         const info = (await infoResp.json()) as {
@@ -123,142 +116,116 @@ export const PhoneMicModal: React.FC<PhoneMicModalProps> = ({
         };
         displayIp = info.lanIp;
         sigPort = Number(window.location.port) || 5173;
-        apiBase = '';
+        const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+        wsUrl = `${proto}//${window.location.host}/ws-mic?room=${encodeURIComponent(code)}&role=pc`;
         qrTargetUrl = `${info.baseUrl}?room=${encodeURIComponent(code)}`;
       }
 
       setPcLanIp(displayIp);
-      setPcSignalingPort(sigPort);
+      setPcPort(sigPort);
       setPhoneUrl(qrTargetUrl);
 
       const qr = await QRCode.toDataURL(qrTargetUrl, {
-        width: 220,
+        width: 200,
         margin: 2,
         color: { dark: '#09090b', light: '#ffffff' },
       });
       setQrDataUrl(qr);
 
-      await fetch(`${apiBase}/api/phone-mic/reset?room=${encodeURIComponent(code)}`, {
-        method: 'POST',
-      });
+      const ws = new WebSocket(wsUrl);
+      ws.binaryType = 'arraybuffer';
+      pcWsRef.current = ws;
 
-      recvPollRef.current = window.setInterval(async () => {
+      ws.onmessage = async (ev) => {
+        if (ev.data instanceof ArrayBuffer) {
+          audioEngine.pushRemotePcmChunk(new Int16Array(ev.data));
+          return;
+        }
         try {
-          const resp = await fetch(
-            `${apiBase}/api/phone-mic/pc-poll?room=${encodeURIComponent(code)}`
-          );
-          const msg = (await resp.json()) as {
-            offer?: RTCSessionDescriptionInit | null;
-            candidates?: RTCIceCandidateInit[];
-          };
-
-          if (msg.offer && msg.offer.sdp && msg.offer.sdp !== handledOfferSdpRef.current) {
-            handledOfferSdpRef.current = msg.offer.sdp;
-            setRecvStatus('connecting');
-
-            if (pcRecvRef.current) pcRecvRef.current.close();
-            const pc = new RTCPeerConnection({ iceServers: [] });
-            pcRecvRef.current = pc;
-
-            pc.ontrack = (ev) => {
-              const remoteStream = ev.streams[0] ?? new MediaStream([ev.track]);
-              void audioEngine.connectRemoteMicStream(remoteStream);
-            };
-
-            pc.onicecandidate = (ev) => {
-              if (ev.candidate) {
-                void fetch(`${apiBase}/api/phone-mic/ice?room=${encodeURIComponent(code)}`, {
-                  method: 'POST',
-                  headers: { 'Content-Type': 'application/json' },
-                  body: JSON.stringify({ role: 'pc', candidate: ev.candidate }),
-                });
-              }
-            };
-
-            pc.onconnectionstatechange = () => {
-              if (pc.connectionState === 'connected') {
-                setRecvStatus('connected');
-                onConnectionChange(true);
-              } else if (
-                pc.connectionState === 'disconnected' ||
-                pc.connectionState === 'failed'
-              ) {
-                setRecvStatus('waiting');
-                audioEngine.disconnectRemoteMicStream();
-                onConnectionChange(false);
-              }
-            };
-
-            await pc.setRemoteDescription(new RTCSessionDescription(msg.offer));
-            const answer = await pc.createAnswer();
-            await pc.setLocalDescription(answer);
-
-            await fetch(`${apiBase}/api/phone-mic/answer?room=${encodeURIComponent(code)}`, {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ answer }),
-            });
-          }
-
-          if (Array.isArray(msg.candidates) && pcRecvRef.current) {
-            for (const cand of msg.candidates) {
-              await pcRecvRef.current.addIceCandidate(new RTCIceCandidate(cand)).catch(() => {});
-            }
+          const msg = JSON.parse(String(ev.data)) as { type?: string };
+          if (msg.type === 'phone-connected') {
+            await audioEngine.startRemotePcmMic();
+            setRecvStatus('connected');
+            onConnectionChange(true);
+          } else if (msg.type === 'phone-disconnected') {
+            audioEngine.stopRemotePcmMic();
+            setRecvStatus('waiting');
+            onConnectionChange(false);
           }
         } catch {
-          // ignore transient poll hiccups
+          // ignore non-json
         }
-      }, 450);
+      };
+
+      ws.onerror = () => {
+        setErrMsg(`Không mở được kênh nhận WebSocket cục bộ (cổng ${sigPort}).`);
+      };
     } catch (err: unknown) {
-      setErrMsg(err instanceof Error ? err.message : 'Không thể khởi tạo phòng Micro Điện Thoại.');
+      setErrMsg(err instanceof Error ? err.message : 'Không thể khởi tạo kênh nhận Micro ĐT.');
       setRecvStatus('idle');
     }
   };
 
-  // ==================== ANDROID WIRELESS MIC SENDER LOGIC ====================
+  // ==================== ANDROID SENDER LOGIC (Direct PCM over WebSocket) ====================
   const stopSender = () => {
-    if (senderPollRef.current) {
-      window.clearInterval(senderPollRef.current);
-      senderPollRef.current = null;
-    }
-    if (senderRafRef.current) {
-      window.cancelAnimationFrame(senderRafRef.current);
-      senderRafRef.current = 0;
-    }
-    if (senderPcRef.current) {
-      senderPcRef.current.close();
-      senderPcRef.current = null;
-    }
-    if (senderStreamRef.current) {
-      senderStreamRef.current.getTracks().forEach((t) => t.stop());
-      senderStreamRef.current = null;
+    if (senderProcRef.current) {
+      senderProcRef.current.disconnect();
+      senderProcRef.current = null;
     }
     if (senderCtxRef.current) {
       void senderCtxRef.current.close().catch(() => {});
       senderCtxRef.current = null;
     }
-    senderGainNodeRef.current = null;
+    if (senderStreamRef.current) {
+      senderStreamRef.current.getTracks().forEach((t) => t.stop());
+      senderStreamRef.current = null;
+    }
+    if (senderWsRef.current) {
+      senderWsRef.current.close();
+      senderWsRef.current = null;
+    }
     setSenderStatus('idle');
     setSenderMuted(false);
+    senderMutedRef.current = false;
     setSenderLevel(0);
     onConnectionChange(false);
   };
 
+  const handleTestPcConnection = async () => {
+    setPingResult(null);
+    setErrMsg(null);
+    const cleanIp = targetIp.trim();
+    const cleanPort = targetPort.trim() || '5175';
+    const t0 = performance.now();
+    try {
+      const resp = await fetch(`http://${cleanIp}:${cleanPort}/api/phone-mic/ping`, {
+        signal: AbortSignal.timeout(3500),
+      });
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const ms = Math.max(1, Math.round(performance.now() - t0));
+      setPingResult(`✓ Kết nối PC tốt (${ms} ms) — sẵn sàng bấm Phát Mic!`);
+    } catch {
+      setPingResult(
+        `✗ Không kết nối được ${cleanIp}:${cleanPort}. Kiểm tra cùng Wi-Fi, đúng cổng (5175 cho .exe / 5173 cho Web) hoặc tắt chặn cổng ${cleanPort} trong Windows Firewall.`
+      );
+    }
+  };
+
   const startAndroidMicSender = async () => {
     setErrMsg(null);
+    setPingResult(null);
     stopSender();
 
     const cleanIp = targetIp.trim();
     const cleanPort = targetPort.trim() || '5175';
     const cleanRoom = targetRoom.trim().toUpperCase() || 'MRT1';
     if (!cleanIp) {
-      setErrMsg('Hãy nhập địa chỉ IP của máy tính PC (hiển thị ở tab Nhận Mic trên PC).');
+      setErrMsg('Hãy nhập IP máy tính PC (hoặc bấm nút Cáp USB).');
       return;
     }
 
     localStorage.setItem(LAST_PC_IP_KEY, cleanIp);
     localStorage.setItem(LAST_PC_PORT_KEY, cleanPort);
-    const apiBase = `http://${cleanIp}:${cleanPort}`;
 
     try {
       setSenderStatus('connecting');
@@ -271,97 +238,55 @@ export const PhoneMicModal: React.FC<PhoneMicModalProps> = ({
       });
       senderStreamRef.current = stream;
 
-      const ctx = new AudioContext({ latencyHint: 'interactive' });
-      senderCtxRef.current = ctx;
-      const src = ctx.createMediaStreamSource(stream);
-      const gain = ctx.createGain();
-      gain.gain.value = senderGain;
-      senderGainNodeRef.current = gain;
+      const wsUrl = `ws://${cleanIp}:${cleanPort}/ws-mic?room=${encodeURIComponent(cleanRoom)}&role=phone`;
+      const ws = new WebSocket(wsUrl);
+      ws.binaryType = 'arraybuffer';
+      senderWsRef.current = ws;
 
-      const analyser = ctx.createAnalyser();
-      analyser.fftSize = 256;
-      const dest = ctx.createMediaStreamDestination();
-      src.connect(gain);
-      gain.connect(analyser);
-      gain.connect(dest);
+      ws.onopen = () => {
+        setSenderStatus('connected');
+        onConnectionChange(true);
 
-      const buf = new Float32Array(analyser.fftSize);
-      const loop = () => {
-        analyser.getFloatTimeDomainData(buf);
-        let sum = 0;
-        for (let i = 0; i < buf.length; i++) sum += buf[i] * buf[i];
-        setSenderLevel(Math.min(1, Math.sqrt(sum / buf.length) * 3.2));
-        senderRafRef.current = window.requestAnimationFrame(loop);
-      };
-      loop();
+        const ctx = new AudioContext({ sampleRate: 48000, latencyHint: 'interactive' });
+        senderCtxRef.current = ctx;
+        const src = ctx.createMediaStreamSource(stream);
+        const proc = ctx.createScriptProcessor(512, 1, 1);
+        senderProcRef.current = proc;
 
-      const pc = new RTCPeerConnection({ iceServers: [] });
-      senderPcRef.current = pc;
-      dest.stream.getTracks().forEach((t) => pc.addTrack(t, dest.stream));
-
-      pc.onicecandidate = (ev) => {
-        if (ev.candidate) {
-          void fetch(`${apiBase}/api/phone-mic/ice?room=${encodeURIComponent(cleanRoom)}`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ role: 'phone', candidate: ev.candidate }),
-          });
-        }
-      };
-
-      pc.onconnectionstatechange = () => {
-        if (pc.connectionState === 'connected') {
-          setSenderStatus('connected');
-          onConnectionChange(true);
-        } else if (pc.connectionState === 'disconnected' || pc.connectionState === 'failed') {
-          setErrMsg('Mất kết nối Wi-Fi tới PC — kiểm tra lại cùng mạng Wi-Fi rồi bấm kết nối lại.');
-          stopSender();
-        }
-      };
-
-      const offer = await pc.createOffer();
-      await pc.setLocalDescription(offer);
-
-      const offerResp = await fetch(
-        `${apiBase}/api/phone-mic/offer?room=${encodeURIComponent(cleanRoom)}`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ offer }),
-        }
-      );
-      if (!offerResp.ok) {
-        throw new Error(`PC không phản hồi (HTTP ${offerResp.status}). Kiểm tra IP & Cổng.`);
-      }
-
-      let answerSet = false;
-      senderPollRef.current = window.setInterval(async () => {
-        try {
-          const res = await fetch(
-            `${apiBase}/api/phone-mic/phone-poll?room=${encodeURIComponent(cleanRoom)}`
-          );
-          const msg = (await res.json()) as {
-            answer?: RTCSessionDescriptionInit | null;
-            candidates?: RTCIceCandidateInit[];
-          };
-          if (!answerSet && msg.answer && senderPcRef.current) {
-            answerSet = true;
-            await senderPcRef.current.setRemoteDescription(new RTCSessionDescription(msg.answer));
+        proc.onaudioprocess = (ev) => {
+          if (!senderWsRef.current || senderWsRef.current.readyState !== WebSocket.OPEN) return;
+          const input = ev.inputBuffer.getChannelData(0);
+          const pcm = new Int16Array(input.length);
+          let sum = 0;
+          const g = senderMutedRef.current ? 0 : senderGainValRef.current;
+          for (let i = 0; i < input.length; i++) {
+            const s = Math.max(-1, Math.min(1, input[i] * g));
+            sum += s * s;
+            pcm[i] = s < 0 ? s * 32768 : s * 32767;
           }
-          if (Array.isArray(msg.candidates) && senderPcRef.current) {
-            for (const c of msg.candidates) {
-              await senderPcRef.current.addIceCandidate(new RTCIceCandidate(c)).catch(() => {});
-            }
-          }
-        } catch {
-          // ignore transient poll hiccups
-        }
-      }, 450);
+          setSenderLevel(Math.min(1, Math.sqrt(sum / input.length) * 3.0));
+          senderWsRef.current.send(pcm.buffer);
+        };
+
+        src.connect(proc);
+        proc.connect(ctx.destination);
+      };
+
+      ws.onerror = () => {
+        setErrMsg(
+          `Không kết nối được tới ws://${cleanIp}:${cleanPort}. Hãy bấm "Kiểm tra PC" để xem cổng có bị tường lửa chặn không.`
+        );
+        stopSender();
+      };
+
+      ws.onclose = () => {
+        stopSender();
+      };
     } catch (err: unknown) {
       setErrMsg(
         err instanceof Error
-          ? `Không thể kết nối Mic tới PC: ${err.message}`
-          : 'Không thể mở Micro hoặc không tìm thấy PC trên cùng mạng Wi-Fi.'
+          ? `Lỗi mở Micro Android: ${err.message}`
+          : 'Không thể mở Micro điện thoại. Hãy cấp quyền Micro cho ứng dụng.'
       );
       stopSender();
     }
@@ -396,8 +321,8 @@ export const PhoneMicModal: React.FC<PhoneMicModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-md">
-      <div className="relative max-h-[92vh] w-full max-w-xl overflow-y-auto rounded-3xl border border-cyan-500/30 bg-zinc-900 p-5 shadow-2xl space-y-4">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-3 backdrop-blur-md">
+      <div className="relative max-h-[88dvh] w-full max-w-xl overflow-y-auto rounded-3xl border border-cyan-500/30 bg-zinc-900 p-5 shadow-2xl space-y-4">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-3">
             <div className="flex h-10 w-10 items-center justify-center rounded-2xl bg-cyan-500/20 text-cyan-400">
@@ -405,10 +330,10 @@ export const PhoneMicModal: React.FC<PhoneMicModalProps> = ({
             </div>
             <div>
               <h2 className="text-base font-extrabold text-white">
-                Micro Điện Thoại Không Dây (Wi-Fi)
+                Micro Điện Thoại (PCM Siêu Ổn Định)
               </h2>
               <p className="text-[11px] text-zinc-400">
-                App Android làm Micro thu âm • Truyền thẳng vào Vang Số & Auto-Tune trên PC
+                Truyền âm thanh trực tiếp 1 cổng WebSocket • Hỗ trợ cả Wi-Fi & Cáp USB (&lt;10ms)
               </p>
             </div>
           </div>
@@ -421,7 +346,7 @@ export const PhoneMicModal: React.FC<PhoneMicModalProps> = ({
           </button>
         </div>
 
-        {/* Dual Role Switcher: PC Receiver vs Android Mic Sender */}
+        {/* Dual Role Switcher */}
         <div className="grid grid-cols-2 gap-1.5 rounded-2xl border border-white/10 bg-zinc-950 p-1">
           <button
             type="button"
@@ -433,7 +358,7 @@ export const PhoneMicModal: React.FC<PhoneMicModalProps> = ({
             }`}
           >
             <Monitor className="h-3.5 w-3.5" />
-            Nhận Mic (Dùng trên PC)
+            Nhận Mic (Trên PC)
           </button>
           <button
             type="button"
@@ -445,7 +370,7 @@ export const PhoneMicModal: React.FC<PhoneMicModalProps> = ({
             }`}
           >
             <Radio className="h-3.5 w-3.5" />
-            Làm Micro (Dùng trên Android)
+            Làm Micro (Android)
           </button>
         </div>
 
@@ -462,26 +387,19 @@ export const PhoneMicModal: React.FC<PhoneMicModalProps> = ({
               className={`flex items-center justify-between rounded-2xl border px-3.5 py-2.5 text-xs font-bold ${
                 recvStatus === 'connected'
                   ? 'border-emerald-500/50 bg-emerald-500/15 text-emerald-300'
-                  : recvStatus === 'connecting'
-                    ? 'border-amber-500/50 bg-amber-500/15 text-amber-300'
-                    : 'border-white/10 bg-zinc-950/80 text-zinc-300'
+                  : 'border-white/10 bg-zinc-950/80 text-zinc-300'
               }`}
             >
               <span className="flex items-center gap-2">
                 {recvStatus === 'connected' ? (
                   <>
                     <Mic className="h-4 w-4 animate-pulse" />
-                    ĐÃ KẾT NỐI! Giọng từ Android đang vào Vang & Auto-Tune
-                  </>
-                ) : recvStatus === 'connecting' ? (
-                  <>
-                    <Wifi className="h-4 w-4 animate-pulse" />
-                    Đang bắt tay kết nối âm thanh Wi-Fi...
+                    ĐÃ KẾT NỐI PCM! Giọng từ ĐT đang vào Vang & Auto-Tune
                   </>
                 ) : (
                   <>
                     <QrCode className="h-4 w-4 text-cyan-400" />
-                    Đang chờ điện thoại kết nối (Phòng {roomCode})...
+                    Đang mở kênh nhận PCM (Phòng {roomCode})...
                   </>
                 )}
               </span>
@@ -505,10 +423,9 @@ export const PhoneMicModal: React.FC<PhoneMicModalProps> = ({
               )}
             </div>
 
-            {/* Direct Connection Card for MRT LIVES Android App */}
-            <div className="rounded-2xl border border-amber-500/30 bg-amber-500/10 p-3.5 text-xs">
-              <div className="font-bold text-amber-300 mb-1.5">
-                Kết nối từ App Android MRT LIVES STUDIO (Nhanh nhất, không cần trình duyệt):
+            <div className="rounded-2xl border border-amber-500/30 bg-amber-500/10 p-3.5 text-xs space-y-2">
+              <div className="font-bold text-amber-300">
+                Thông số nhập vào App Android MRT LIVES STUDIO (Tab "Làm Micro"):
               </div>
               <div className="grid grid-cols-3 gap-2 font-mono text-center">
                 <div className="rounded-xl bg-zinc-950/90 p-2">
@@ -517,23 +434,24 @@ export const PhoneMicModal: React.FC<PhoneMicModalProps> = ({
                 </div>
                 <div className="rounded-xl bg-zinc-950/90 p-2">
                   <div className="text-[10px] text-zinc-400">Cổng (Port)</div>
-                  <div className="font-extrabold text-cyan-300">{pcSignalingPort}</div>
+                  <div className="font-extrabold text-cyan-300">{pcPort}</div>
                 </div>
                 <div className="rounded-xl bg-zinc-950/90 p-2">
                   <div className="text-[10px] text-zinc-400">Mã Phòng</div>
                   <div className="font-extrabold text-amber-300">{roomCode}</div>
                 </div>
               </div>
+              <p className="text-[10px] text-zinc-400">
+                Mẹo Cáp USB (trễ &lt;10ms, không bị tường lửa): Cắm cáp USB điện thoại → chạy{' '}
+                <code className="text-cyan-300">adb reverse tcp:{pcPort} tcp:{pcPort}</code> rồi chọn chế độ <strong>Cáp USB</strong> trên điện thoại.
+              </p>
             </div>
 
-            {/* QR Fallback for Web Browser on Phone */}
             {!isNativeTauriApp() && (
               <div className="grid grid-cols-1 items-center gap-4 sm:grid-cols-12">
                 <div className="sm:col-span-5 flex flex-col items-center justify-center rounded-2xl bg-white p-2.5">
-                  {qrDataUrl && (
-                    <img src={qrDataUrl} alt="QR Micro ĐT" className="h-36 w-36" />
-                  )}
-                  <span className="mt-1 font-mono text-[11px] font-bold text-zinc-900">
+                  {qrDataUrl && <img src={qrDataUrl} alt="QR Micro ĐT" className="h-36 w-36" />}
+                  <span className="mt-1 font-mono text-[10px] font-bold text-zinc-900">
                     Quét QR nếu dùng trình duyệt
                   </span>
                 </div>
@@ -565,8 +483,53 @@ export const PhoneMicModal: React.FC<PhoneMicModalProps> = ({
             )}
           </div>
         ) : (
-          /* ==================== TAB 2: ANDROID WIRELESS MIC SENDER ==================== */
-          <div className="space-y-4">
+          /* ==================== TAB 2: ANDROID WIRELESS/USB MIC SENDER ==================== */
+          <div className="space-y-3.5">
+            {/* Quick Wi-Fi vs USB Mode Presets */}
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                disabled={senderStatus !== 'idle'}
+                onClick={() => {
+                  setTargetIp(localStorage.getItem(LAST_PC_IP_KEY) || '192.168.1.178');
+                  setTargetPort('5175');
+                }}
+                className="flex items-center gap-1 rounded-full border border-white/10 bg-zinc-950 px-3 py-1 text-[11px] font-bold text-zinc-200 cursor-pointer"
+              >
+                <Wifi className="h-3 w-3 text-cyan-400" /> Wi-Fi (.exe :5175)
+              </button>
+              <button
+                type="button"
+                disabled={senderStatus !== 'idle'}
+                onClick={() => {
+                  setTargetIp('127.0.0.1');
+                  setTargetPort('5175');
+                }}
+                className="flex items-center gap-1 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-3 py-1 text-[11px] font-bold text-emerald-300 cursor-pointer"
+              >
+                <Usb className="h-3 w-3" /> Cáp USB (127.0.0.1)
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleTestPcConnection()}
+                className="ml-auto rounded-full bg-zinc-800 px-3 py-1 text-[11px] font-bold text-amber-300 hover:bg-zinc-700 cursor-pointer"
+              >
+                Kiểm tra PC
+              </button>
+            </div>
+
+            {pingResult && (
+              <div
+                className={`rounded-xl border px-3 py-2 text-[11px] font-medium ${
+                  pingResult.startsWith('✓')
+                    ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300'
+                    : 'border-amber-500/40 bg-amber-500/10 text-amber-200'
+                }`}
+              >
+                {pingResult}
+              </div>
+            )}
+
             <div className="grid grid-cols-12 gap-2">
               <div className="col-span-6 space-y-1">
                 <label className="text-[11px] text-zinc-400">IP Máy Tính PC</label>
@@ -604,7 +567,7 @@ export const PhoneMicModal: React.FC<PhoneMicModalProps> = ({
             </div>
 
             {/* Big Glowing Wireless Karaoke Mic Button */}
-            <div className="flex flex-col items-center justify-center py-4">
+            <div className="flex flex-col items-center justify-center py-3">
               <div className="relative flex items-center justify-center">
                 <div
                   className="absolute h-40 w-40 rounded-full border-2 border-amber-400/40 transition-transform duration-75"
@@ -618,9 +581,7 @@ export const PhoneMicModal: React.FC<PhoneMicModalProps> = ({
                     } else {
                       const nextMute = !senderMuted;
                       setSenderMuted(nextMute);
-                      if (senderGainNodeRef.current) {
-                        senderGainNodeRef.current.gain.value = nextMute ? 0 : senderGain;
-                      }
+                      senderMutedRef.current = nextMute;
                     }
                   }}
                   className={`relative z-10 flex h-36 w-36 flex-col items-center justify-center gap-2 rounded-full border-4 font-extrabold text-xs transition cursor-pointer shadow-2xl ${
@@ -645,15 +606,8 @@ export const PhoneMicModal: React.FC<PhoneMicModalProps> = ({
                   </span>
                 </button>
               </div>
-
-              <p className="mt-4 text-center text-xs text-zinc-400">
-                {senderStatus === 'connected'
-                  ? '✓ Đã nối Wi-Fi tới PC! Giọng hát của bạn đang đi thẳng qua Vang & Auto-Tune trên PC.'
-                  : 'Nhập IP, Cổng (5175 cho bản .exe Windows, 5173 cho Web) và Mã Phòng hiện trên PC rồi bấm nút tròn.'}
-              </p>
             </div>
 
-            {/* Gain + Disconnect Controls */}
             <div className="rounded-2xl border border-white/10 bg-zinc-950/80 p-3.5 space-y-3">
               <div className="space-y-1">
                 <div className="flex justify-between text-xs">
@@ -665,15 +619,13 @@ export const PhoneMicModal: React.FC<PhoneMicModalProps> = ({
                 <input
                   type="range"
                   min={0.4}
-                  max={2.2}
+                  max={2.5}
                   step={0.05}
                   value={senderGain}
                   onChange={(e) => {
                     const v = Number(e.target.value);
                     setSenderGain(v);
-                    if (senderGainNodeRef.current && !senderMuted) {
-                      senderGainNodeRef.current.gain.value = v;
-                    }
+                    senderGainValRef.current = v;
                   }}
                   className="studio-slider w-full"
                 />
