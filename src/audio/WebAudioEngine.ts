@@ -13,10 +13,15 @@ import type {
 import { DEFAULT_DEVICE_PROFILE, DEFAULT_PRESETS } from '../data/defaultPresets';
 import {
   createAmpSaturationCurve,
+  encodeWavBlob,
   findFeedbackPeak,
   generateReverbImpulseData,
   semitonesToPlaybackRate,
 } from '../utils/dspMath';
+import {
+  isAndroidNativeMicAvailable,
+  startAndroidNativeMic,
+} from '../utils/androidMicBridge';
 import { synthesizeDemoBeat } from './DemoBeatSynthesizer';
 import { computeSpectralBands, estimatePitchHz, type VocalSample } from '../utils/vocalAnalyzer';
 
@@ -43,7 +48,13 @@ export class WebAudioEngine implements IAudioEngine {
   private remoteMicSource: MediaStreamAudioSourceNode | null = null;
   private remoteMicKeepaliveEl: HTMLAudioElement | null = null;
   private remotePcmNode: AudioWorkletNode | null = null;
+  private remotePcmFallbackProc: ScriptProcessorNode | null = null;
+  private remotePcmFallbackRing: Float32Array = new Float32Array(16384);
+  private remotePcmFallbackRead = 0;
+  private remotePcmFallbackWrite = 0;
+  private remotePcmFallbackAvail = 0;
   private remotePcmActive = false;
+  private nativeAndroidMicStop: (() => void) | null = null;
   private micGainNode: GainNode | null = null;
 
   // Aux / Line-In / Mic 2 source
@@ -135,9 +146,15 @@ export class WebAudioEngine implements IAudioEngine {
   private feedbackGuardActive = false;
 
   // Recording state
+  private recordMixGain: GainNode | null = null;
   private recordDest: MediaStreamAudioDestinationNode | null = null;
   private mediaRecorder: MediaRecorder | null = null;
   private recordChunks: Blob[] = [];
+  private wavRecordMode = false;
+  private wavProcessor: ScriptProcessorNode | null = null;
+  private wavSilentGain: GainNode | null = null;
+  private wavLeftChunks: Float32Array[] = [];
+  private wavRightChunks: Float32Array[] = [];
   private recordStartMs = 0;
   private recordingActive = false;
 
@@ -361,11 +378,14 @@ export class WebAudioEngine implements IAudioEngine {
     this.masterGain.connect(ctx.destination);
 
     // 4. Record Mix Bus (Delay-compensated Music + Wet Vocal)
+    this.recordMixGain = ctx.createGain();
+    this.recordMixGain.gain.value = 1.0;
     this.recordDest = ctx.createMediaStreamDestination();
-    this.vocalRecordGain.connect(this.recordDest);
+    this.vocalRecordGain.connect(this.recordMixGain);
     this.musicVolumeGain.connect(this.btSyncDelayNode);
     this.btSyncDelayNode.connect(this.musicRecordGain);
-    this.musicRecordGain.connect(this.recordDest);
+    this.musicRecordGain.connect(this.recordMixGain);
+    this.recordMixGain.connect(this.recordDest);
 
     this.initialized = true;
     this.setVocalCut(this.vocalCutEnabled);
@@ -379,13 +399,29 @@ export class WebAudioEngine implements IAudioEngine {
   async startMic(deviceId?: string, aecEnabled?: boolean): Promise<void> {
     await this.init();
     if (!this.ctx || !this.micGainNode || !this.micMonitorGain) return;
+
+    this.stopMic();
+
+    // Android Tauri App: use native Kotlin AudioRecord bridge (bypasses WebView getUserMedia bugs)
+    if (isAndroidNativeMicAvailable()) {
+      await this.startRemotePcmMic();
+      try {
+        const handle = startAndroidNativeMic((pcm) => {
+          this.pushRemotePcmChunk(pcm);
+        });
+        this.nativeAndroidMicStop = handle.stop;
+        return;
+      } catch (err) {
+        this.stopRemotePcmMic();
+        throw err;
+      }
+    }
+
     if (!navigator.mediaDevices?.getUserMedia) {
       throw new Error(
         'Trình duyệt chặn Micro vì không phải HTTPS/localhost. Hãy mở bằng http://localhost:5173/ trên máy tính.'
       );
     }
-
-    this.stopMic();
 
     const useAec = aecEnabled ?? this.currentDevice.aecEnabled;
     const constraints: MediaStreamConstraints = {
@@ -413,6 +449,11 @@ export class WebAudioEngine implements IAudioEngine {
   }
 
   stopMic(): void {
+    if (this.nativeAndroidMicStop) {
+      this.nativeAndroidMicStop();
+      this.nativeAndroidMicStop = null;
+      this.stopRemotePcmMic();
+    }
     if (this.micSource) {
       this.micSource.disconnect();
       this.micSource = null;
@@ -423,7 +464,7 @@ export class WebAudioEngine implements IAudioEngine {
     }
     this.feedbackGuardActive = false;
     this.highMicFrames = 0;
-    if (this.ctx && this.micMonitorGain) {
+    if (this.ctx && this.micMonitorGain && !this.isMicActive()) {
       this.micMonitorGain.gain.setTargetAtTime(0, this.ctx.currentTime, 0.02);
     }
   }
@@ -490,15 +531,49 @@ export class WebAudioEngine implements IAudioEngine {
     if (!this.ctx || !this.micGainNode || !this.micMonitorGain) return;
     this.stopRemotePcmMic();
 
+    let workletOk = false;
     if (this.ctx.audioWorklet) {
-      await this.ctx.audioWorklet.addModule('/remote-mic-player.js');
-      const node = new AudioWorkletNode(this.ctx, 'remote-mic-player', {
-        numberOfInputs: 0,
-        numberOfOutputs: 1,
-        outputChannelCount: [2],
-      });
-      node.connect(this.micGainNode);
-      this.remotePcmNode = node;
+      try {
+        await this.ctx.audioWorklet.addModule('/remote-mic-player.js');
+        const node = new AudioWorkletNode(this.ctx, 'remote-mic-player', {
+          numberOfInputs: 0,
+          numberOfOutputs: 1,
+          outputChannelCount: [2],
+        });
+        node.connect(this.micGainNode);
+        this.remotePcmNode = node;
+        workletOk = true;
+      } catch {
+        workletOk = false;
+      }
+    }
+
+    if (!workletOk) {
+      // Zero-fail fallback ring-buffer player for Android OEM WebViews without AudioWorklet
+      this.remotePcmFallbackRead = 0;
+      this.remotePcmFallbackWrite = 0;
+      this.remotePcmFallbackAvail = 0;
+      const proc = this.ctx.createScriptProcessor(1024, 0, 2);
+      proc.onaudioprocess = (ev) => {
+        const out0 = ev.outputBuffer.getChannelData(0);
+        const out1 = ev.outputBuffer.getChannelData(1);
+        const len = out0.length;
+        const size = this.remotePcmFallbackRing.length;
+        if (this.remotePcmFallbackAvail < len) {
+          out0.fill(0);
+          out1.fill(0);
+          return;
+        }
+        for (let i = 0; i < len; i++) {
+          const v = this.remotePcmFallbackRing[this.remotePcmFallbackRead];
+          this.remotePcmFallbackRead = (this.remotePcmFallbackRead + 1) % size;
+          this.remotePcmFallbackAvail--;
+          out0[i] = v;
+          out1[i] = v;
+        }
+      };
+      proc.connect(this.micGainNode);
+      this.remotePcmFallbackProc = proc;
     }
 
     this.remotePcmActive = true;
@@ -513,8 +588,28 @@ export class WebAudioEngine implements IAudioEngine {
   }
 
   pushRemotePcmChunk(pcmInt16: Int16Array): void {
-    if (!this.remotePcmActive || !this.remotePcmNode) return;
-    this.remotePcmNode.port.postMessage(pcmInt16);
+    if (!this.remotePcmActive) return;
+    if (this.remotePcmNode) {
+      this.remotePcmNode.port.postMessage(pcmInt16);
+      return;
+    }
+    if (this.remotePcmFallbackProc) {
+      const size = this.remotePcmFallbackRing.length;
+      for (let i = 0; i < pcmInt16.length; i++) {
+        this.remotePcmFallbackRing[this.remotePcmFallbackWrite] = pcmInt16[i] / 32768.0;
+        this.remotePcmFallbackWrite = (this.remotePcmFallbackWrite + 1) % size;
+        if (this.remotePcmFallbackAvail < size) {
+          this.remotePcmFallbackAvail++;
+        } else {
+          this.remotePcmFallbackRead = (this.remotePcmFallbackRead + 1) % size;
+        }
+      }
+      if (this.remotePcmFallbackAvail > 4096) {
+        const drop = this.remotePcmFallbackAvail - 1024;
+        this.remotePcmFallbackRead = (this.remotePcmFallbackRead + drop) % size;
+        this.remotePcmFallbackAvail -= drop;
+      }
+    }
   }
 
   stopRemotePcmMic(): void {
@@ -523,6 +618,13 @@ export class WebAudioEngine implements IAudioEngine {
       this.remotePcmNode.disconnect();
       this.remotePcmNode = null;
     }
+    if (this.remotePcmFallbackProc) {
+      this.remotePcmFallbackProc.disconnect();
+      this.remotePcmFallbackProc = null;
+    }
+    this.remotePcmFallbackRead = 0;
+    this.remotePcmFallbackWrite = 0;
+    this.remotePcmFallbackAvail = 0;
     this.remotePcmActive = false;
     if (!this.isMicActive() && this.ctx && this.micMonitorGain) {
       this.micMonitorGain.gain.setTargetAtTime(0, this.ctx.currentTime, 0.02);
@@ -1331,9 +1433,36 @@ export class WebAudioEngine implements IAudioEngine {
     };
   }
 
+  private startDirectWavRecorder(): void {
+    if (!this.ctx || !this.recordMixGain) return;
+    this.wavLeftChunks = [];
+    this.wavRightChunks = [];
+    const proc = this.ctx.createScriptProcessor(2048, 2, 2);
+    const silent = this.ctx.createGain();
+    silent.gain.value = 0;
+
+    proc.onaudioprocess = (ev) => {
+      if (!this.recordingActive) return;
+      const inL = ev.inputBuffer.getChannelData(0);
+      const inR = ev.inputBuffer.numberOfChannels > 1 ? ev.inputBuffer.getChannelData(1) : inL;
+      this.wavLeftChunks.push(new Float32Array(inL));
+      this.wavRightChunks.push(new Float32Array(inR));
+    };
+
+    this.recordMixGain.connect(proc);
+    proc.connect(silent);
+    silent.connect(this.ctx.destination);
+
+    this.wavProcessor = proc;
+    this.wavSilentGain = silent;
+    this.wavRecordMode = true;
+    this.recordStartMs = Date.now();
+    this.recordingActive = true;
+  }
+
   async startRecording(mode: RecordingMode): Promise<void> {
     await this.init();
-    if (!this.ctx || !this.recordDest || !this.musicRecordGain) {
+    if (!this.ctx || !this.recordDest || !this.recordMixGain || !this.musicRecordGain) {
       throw new Error('Không thể khởi tạo bộ thu âm.');
     }
     if (this.recordingActive) return;
@@ -1344,25 +1473,91 @@ export class WebAudioEngine implements IAudioEngine {
       this.masterGain.gain.setTargetAtTime(1.15, this.ctx.currentTime, 0.03);
     }
 
-    const preferredMime = MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
-      ? 'audio/webm;codecs=opus'
-      : 'audio/webm';
+    const isAndroid =
+      isAndroidNativeMicAvailable() ||
+      (typeof navigator !== 'undefined' && /android/i.test(navigator.userAgent));
 
-    this.recordChunks = [];
-    this.mediaRecorder = new MediaRecorder(this.recordDest.stream, { mimeType: preferredMime });
-    this.mediaRecorder.ondataavailable = (ev) => {
-      if (ev.data.size > 0) this.recordChunks.push(ev.data);
-    };
-    this.mediaRecorder.start(250);
-    this.recordStartMs = Date.now();
-    this.recordingActive = true;
+    // On Android WebView, always use direct PCM WAV capture (avoids MediaRecorder codec/0-byte bugs)
+    if (isAndroid || typeof MediaRecorder === 'undefined') {
+      this.startDirectWavRecorder();
+      return;
+    }
+
+    const candidates = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4'];
+    const supportedMime = candidates.find((m) => {
+      try {
+        return MediaRecorder.isTypeSupported(m);
+      } catch {
+        return false;
+      }
+    });
+
+    try {
+      this.recordChunks = [];
+      this.wavRecordMode = false;
+      this.mediaRecorder = supportedMime
+        ? new MediaRecorder(this.recordDest.stream, { mimeType: supportedMime })
+        : new MediaRecorder(this.recordDest.stream);
+      this.mediaRecorder.ondataavailable = (ev) => {
+        if (ev.data.size > 0) this.recordChunks.push(ev.data);
+      };
+      this.mediaRecorder.start(250);
+      this.recordStartMs = Date.now();
+      this.recordingActive = true;
+    } catch {
+      // Fallback seamlessly to lossless PCM WAV recorder
+      this.mediaRecorder = null;
+      this.startDirectWavRecorder();
+    }
   }
 
   async stopRecording(): Promise<{ blob: Blob; durationSec: number; mimeType: string } | null> {
-    if (!this.mediaRecorder || !this.recordingActive) return null;
+    if (!this.recordingActive) return null;
+    const durationSec = Math.max(0.5, (Date.now() - this.recordStartMs) / 1000);
+
+    if (this.wavRecordMode) {
+      this.recordingActive = false;
+      this.wavRecordMode = false;
+      if (this.wavProcessor) {
+        try {
+          this.wavProcessor.disconnect();
+        } catch {
+          // ignore
+        }
+        this.wavProcessor = null;
+      }
+      if (this.wavSilentGain) {
+        try {
+          this.wavSilentGain.disconnect();
+        } catch {
+          // ignore
+        }
+        this.wavSilentGain = null;
+      }
+
+      const totalSamples = this.wavLeftChunks.reduce((acc, c) => acc + c.length, 0);
+      const left = new Float32Array(totalSamples);
+      const right = new Float32Array(totalSamples);
+      let offset = 0;
+      for (let i = 0; i < this.wavLeftChunks.length; i++) {
+        left.set(this.wavLeftChunks[i], offset);
+        right.set(this.wavRightChunks[i], offset);
+        offset += this.wavLeftChunks[i].length;
+      }
+      this.wavLeftChunks = [];
+      this.wavRightChunks = [];
+
+      const sr = this.ctx?.sampleRate || 48000;
+      const blob = encodeWavBlob([left, right], sr);
+      return { blob, durationSec, mimeType: 'audio/wav' };
+    }
+
+    if (!this.mediaRecorder) {
+      this.recordingActive = false;
+      return null;
+    }
 
     const recorder = this.mediaRecorder;
-    const durationSec = Math.max(0.5, (Date.now() - this.recordStartMs) / 1000);
     const mimeType = recorder.mimeType || 'audio/webm';
 
     return new Promise((resolve) => {

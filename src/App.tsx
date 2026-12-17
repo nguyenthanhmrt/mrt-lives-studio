@@ -172,6 +172,12 @@ export function App() {
     }
 
     try {
+      setMicError(null);
+      // Auto-enable microphone if user taps "Thu Âm" directly without turning on Mic first
+      if (!audioEngine.isMicActive()) {
+        await audioEngine.startMic(deviceProfile.inputDeviceId, deviceProfile.aecEnabled);
+        setMicActive(true);
+      }
       await audioEngine.startRecording(recordMode);
       setRecording(true);
     } catch (err: unknown) {

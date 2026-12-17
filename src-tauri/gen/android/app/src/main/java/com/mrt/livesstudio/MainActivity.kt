@@ -3,10 +3,15 @@ package com.mrt.livesstudio
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.AudioFormat
+import android.media.AudioRecord
+import android.media.MediaRecorder
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Process
 import android.provider.Settings
+import android.util.Base64
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
 import androidx.activity.enableEdgeToEdge
@@ -17,8 +22,13 @@ import java.io.File
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.util.concurrent.atomic.AtomicBoolean
 
 class MainActivity : TauriActivity() {
+  private var nativeMic: AndroidNativeMic? = null
+
   override fun onCreate(savedInstanceState: Bundle?) {
     enableEdgeToEdge()
     super.onCreate(savedInstanceState)
@@ -32,6 +42,190 @@ class MainActivity : TauriActivity() {
   override fun onWebViewCreate(webView: WebView) {
     super.onWebViewCreate(webView)
     webView.addJavascriptInterface(AndroidApkUpdater(this, webView), "MrtAndroidUpdater")
+    val micBridge = AndroidNativeMic(this, webView)
+    nativeMic = micBridge
+    webView.addJavascriptInterface(micBridge, "MrtAndroidMic")
+  }
+
+  override fun onDestroy() {
+    nativeMic?.stopCapture()
+    super.onDestroy()
+  }
+}
+
+/**
+ * Native Android AudioRecord bridge exposed to WebView as `window.MrtAndroidMic`.
+ * Bypasses Android WebView `getUserMedia` / `ScriptProcessorNode` limitations so both
+ * on-device Karaoke/Recording and Wireless Phone-to-PC Mic work reliably on every Android phone.
+ */
+class AndroidNativeMic(
+  private val activity: MainActivity,
+  private val webView: WebView
+) {
+  private val running = AtomicBoolean(false)
+  @Volatile private var recorder: AudioRecord? = null
+  @Volatile private var workerThread: Thread? = null
+
+  private fun emitStatus(state: String, message: String) {
+    val safeMsg = message.replace("\\", "\\\\").replace("'", "\\'").replace("\n", " ")
+    activity.runOnUiThread {
+      webView.evaluateJavascript(
+        "window.__onAndroidMicStatus && window.__onAndroidMicStatus('$state', '$safeMsg');",
+        null
+      )
+    }
+  }
+
+  @JavascriptInterface
+  fun isAvailable(): Boolean = true
+
+  @JavascriptInterface
+  fun hasPermission(): Boolean {
+    return ContextCompat.checkSelfPermission(
+      activity,
+      Manifest.permission.RECORD_AUDIO
+    ) == PackageManager.PERMISSION_GRANTED
+  }
+
+  @JavascriptInterface
+  fun requestPermission() {
+    activity.runOnUiThread {
+      ActivityCompat.requestPermissions(
+        activity,
+        arrayOf(Manifest.permission.RECORD_AUDIO),
+        1001
+      )
+    }
+  }
+
+  @JavascriptInterface
+  fun startCapture(): String {
+    if (!hasPermission()) {
+      requestPermission()
+      val msg = "Chưa có quyền Micro. Hãy bấm 'Cho phép' trên hộp thoại Android rồi bấm lại."
+      emitStatus("permission", msg)
+      return "PERMISSION_REQUIRED"
+    }
+
+    stopCapture()
+
+    val candidateRates = intArrayOf(48000, 44100, 16000)
+    val candidateSources = intArrayOf(
+      MediaRecorder.AudioSource.MIC,
+      MediaRecorder.AudioSource.DEFAULT
+    )
+
+    var created: AudioRecord? = null
+    var activeRate = 48000
+
+    outer@ for (source in candidateSources) {
+      for (rate in candidateRates) {
+        val minBuf = AudioRecord.getMinBufferSize(
+          rate,
+          AudioFormat.CHANNEL_IN_MONO,
+          AudioFormat.ENCODING_PCM_16BIT
+        )
+        if (minBuf <= 0) continue
+        val bufBytes = maxOf(minBuf * 2, 4096)
+        try {
+          val rec = AudioRecord(
+            source,
+            rate,
+            AudioFormat.CHANNEL_IN_MONO,
+            AudioFormat.ENCODING_PCM_16BIT,
+            bufBytes
+          )
+          if (rec.state == AudioRecord.STATE_INITIALIZED) {
+            created = rec
+            activeRate = rate
+            break@outer
+          } else {
+            rec.release()
+          }
+        } catch (_: SecurityException) {
+          emitStatus("permission", "Android từ chối quyền Micro. Hãy vào Cài đặt -> Ứng dụng -> MRT LIVES STUDIO -> Quyền -> Micro.")
+          return "PERMISSION_REQUIRED"
+        } catch (_: Exception) {
+          // Try next rate/source
+        }
+      }
+    }
+
+    val activeRecorder = created
+    if (activeRecorder == null) {
+      val msg = "Không khởi tạo được phần cứng Micro Android (AudioRecord). Kiểm tra xem ứng dụng khác có đang chiếm Micro không."
+      emitStatus("error", msg)
+      return "INIT_FAILED"
+    }
+
+    recorder = activeRecorder
+    running.set(true)
+
+    try {
+      activeRecorder.startRecording()
+    } catch (e: Exception) {
+      running.set(false)
+      try { activeRecorder.release() } catch (_: Exception) {}
+      recorder = null
+      val msg = "Lỗi bật Micro Android: ${e.message ?: "Không xác định"}"
+      emitStatus("error", msg)
+      return "START_FAILED"
+    }
+
+    val t = Thread({
+      Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO)
+      val frameSamples = 1024
+      val shortBuf = ShortArray(frameSamples)
+      val byteBuf = ByteArray(frameSamples * 2)
+
+      while (running.get()) {
+        val read = try {
+          activeRecorder.read(shortBuf, 0, frameSamples)
+        } catch (_: Exception) {
+          -1
+        }
+        if (read > 0) {
+          val byteLen = read * 2
+          ByteBuffer.wrap(byteBuf, 0, byteLen)
+            .order(ByteOrder.LITTLE_ENDIAN)
+            .asShortBuffer()
+            .put(shortBuf, 0, read)
+          val b64 = Base64.encodeToString(byteBuf, 0, byteLen, Base64.NO_WRAP)
+          activity.runOnUiThread {
+            webView.evaluateJavascript(
+              "window.__onAndroidMicPcm && window.__onAndroidMicPcm('$b64', $activeRate);",
+              null
+            )
+          }
+        } else if (read < 0) {
+          break
+        }
+      }
+
+      try { activeRecorder.stop() } catch (_: Exception) {}
+      try { activeRecorder.release() } catch (_: Exception) {}
+    }, "MrtAndroidMicThread")
+
+    workerThread = t
+    t.start()
+    emitStatus("started", "Micro Android native đang hoạt động (${activeRate}Hz)")
+    return "OK:$activeRate"
+  }
+
+  @JavascriptInterface
+  fun stopCapture() {
+    running.set(false)
+    val rec = recorder
+    recorder = null
+    if (rec != null) {
+      try { rec.stop() } catch (_: Exception) {}
+    }
+    val t = workerThread
+    workerThread = null
+    if (t != null && t != Thread.currentThread()) {
+      try { t.join(250) } catch (_: Exception) {}
+    }
+    emitStatus("stopped", "")
   }
 }
 

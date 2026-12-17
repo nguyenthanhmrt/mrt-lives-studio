@@ -16,6 +16,10 @@ import {
 import QRCode from 'qrcode';
 import { audioEngine } from '../audio/WebAudioEngine';
 import { getNativeRuntimeInfo, isNativeTauriApp } from '../utils/nativeBridge';
+import {
+  isAndroidNativeMicAvailable,
+  startAndroidNativeMic,
+} from '../utils/androidMicBridge';
 
 interface PhoneMicModalProps {
   open: boolean;
@@ -76,6 +80,7 @@ export const PhoneMicModal: React.FC<PhoneMicModalProps> = ({
   const senderStreamRef = useRef<MediaStream | null>(null);
   const senderCtxRef = useRef<AudioContext | null>(null);
   const senderProcRef = useRef<ScriptProcessorNode | null>(null);
+  const senderNativeMicStopRef = useRef<(() => void) | null>(null);
   const senderGainValRef = useRef<number>(1.3);
   const senderMutedRef = useRef<boolean>(false);
 
@@ -168,6 +173,10 @@ export const PhoneMicModal: React.FC<PhoneMicModalProps> = ({
 
   // ==================== ANDROID SENDER LOGIC (Direct PCM over WebSocket) ====================
   const stopSender = () => {
+    if (senderNativeMicStopRef.current) {
+      senderNativeMicStopRef.current();
+      senderNativeMicStopRef.current = null;
+    }
     if (senderProcRef.current) {
       senderProcRef.current.disconnect();
       senderProcRef.current = null;
@@ -229,14 +238,19 @@ export const PhoneMicModal: React.FC<PhoneMicModalProps> = ({
 
     try {
       setSenderStatus('connecting');
-      const stream = await navigator.mediaDevices.getUserMedia({
-        audio: {
-          echoCancellation: false,
-          noiseSuppression: false,
-          autoGainControl: false,
-        },
-      });
-      senderStreamRef.current = stream;
+      const useNativeAndroidMic = isAndroidNativeMicAvailable();
+      let browserStream: MediaStream | null = null;
+
+      if (!useNativeAndroidMic) {
+        browserStream = await navigator.mediaDevices.getUserMedia({
+          audio: {
+            echoCancellation: false,
+            noiseSuppression: false,
+            autoGainControl: false,
+          },
+        });
+        senderStreamRef.current = browserStream;
+      }
 
       const wsUrl = `ws://${cleanIp}:${cleanPort}/ws-mic?room=${encodeURIComponent(cleanRoom)}&role=phone`;
       const ws = new WebSocket(wsUrl);
@@ -244,12 +258,50 @@ export const PhoneMicModal: React.FC<PhoneMicModalProps> = ({
       senderWsRef.current = ws;
 
       ws.onopen = () => {
+        if (useNativeAndroidMic) {
+          try {
+            const handle = startAndroidNativeMic(
+              (rawPcm) => {
+                if (!senderWsRef.current || senderWsRef.current.readyState !== WebSocket.OPEN) return;
+                const g = senderMutedRef.current ? 0 : senderGainValRef.current;
+                const out = new Int16Array(rawPcm.length);
+                let sum = 0;
+                for (let i = 0; i < rawPcm.length; i++) {
+                  const norm = Math.max(-1, Math.min(1, (rawPcm[i] / 32768) * g));
+                  sum += norm * norm;
+                  out[i] = norm < 0 ? norm * 32768 : norm * 32767;
+                }
+                setSenderLevel(Math.min(1, Math.sqrt(sum / rawPcm.length) * 3.0));
+                senderWsRef.current.send(out.buffer);
+              },
+              (state, msg) => {
+                if ((state === 'permission' || state === 'error') && msg) {
+                  setErrMsg(msg);
+                  stopSender();
+                }
+              }
+            );
+            senderNativeMicStopRef.current = handle.stop;
+            setSenderStatus('connected');
+            onConnectionChange(true);
+          } catch (nativeErr: unknown) {
+            setErrMsg(
+              nativeErr instanceof Error
+                ? nativeErr.message
+                : 'Không thể mở Micro native Android.'
+            );
+            stopSender();
+          }
+          return;
+        }
+
+        if (!browserStream) return;
         setSenderStatus('connected');
         onConnectionChange(true);
 
         const ctx = new AudioContext({ sampleRate: 48000, latencyHint: 'interactive' });
         senderCtxRef.current = ctx;
-        const src = ctx.createMediaStreamSource(stream);
+        const src = ctx.createMediaStreamSource(browserStream);
         const proc = ctx.createScriptProcessor(512, 1, 1);
         senderProcRef.current = proc;
 
