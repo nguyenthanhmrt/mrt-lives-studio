@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Disc3, Sliders } from 'lucide-react';
+import { Disc3, Music, Sliders, Smartphone } from 'lucide-react';
 import { audioEngine } from './audio/WebAudioEngine';
 import { CommercialModal } from './components/CommercialModal';
 import { DeviceBluetoothModal } from './components/DeviceBluetoothModal';
@@ -27,7 +27,7 @@ export function App() {
   const { workingPreset, deviceProfile, activeSkinId, addRecording } = useStudioStore();
   const skin = getSkinById(activeSkinId);
 
-  const [mobileTab, setMobileTab] = useState<'stage' | 'tone'>('stage');
+  const [mobileTab, setMobileTab] = useState<'stage' | 'tone' | 'dj'>('stage');
   const [micActive, setMicActive] = useState(false);
   const [micError, setMicError] = useState<string | null>(null);
   const [devices, setDevices] = useState<AudioDeviceItem[]>([]);
@@ -169,7 +169,7 @@ export function App() {
 
   return (
     <div
-      className={`flex min-h-screen lg:h-screen lg:overflow-hidden flex-col transition-colors duration-200 pb-14 lg:pb-0 ${skin.appBgClass}`}
+      className={`flex min-h-screen lg:h-screen lg:overflow-hidden flex-col transition-colors duration-200 pb-20 lg:pb-0 ${skin.appBgClass}`}
     >
       <TopBar
         skin={skin}
@@ -227,29 +227,49 @@ export function App() {
         }
       />
 
-      {/* Mobile / Android Bottom 2-Tab Bar */}
+      {/* Mobile / Android Ergonomic 4-Tab Bottom Bar (with Safe-Area Inset) */}
       <nav
-        className={`fixed bottom-0 left-0 right-0 z-40 grid grid-cols-2 border-t backdrop-blur-xl lg:hidden ${skin.headerClass}`}
+        className={`fixed bottom-0 left-0 right-0 z-40 grid grid-cols-4 border-t backdrop-blur-xl safe-bottom lg:hidden ${skin.headerClass}`}
       >
         <button
           type="button"
           onClick={() => setMobileTab('stage')}
-          className={`flex items-center justify-center gap-2 py-3.5 text-xs font-bold ${
+          className={`flex flex-col items-center justify-center gap-0.5 py-2.5 text-[11px] font-bold ${
             mobileTab === 'stage' ? skin.accentTextClass : skin.textMutedClass
           }`}
         >
-          <Disc3 className="h-4 w-4" />
-          Sân Khấu Karaoke
+          <Music className="h-4 w-4" />
+          Karaoke
         </button>
         <button
           type="button"
           onClick={() => setMobileTab('tone')}
-          className={`flex items-center justify-center gap-2 py-3.5 text-xs font-bold ${
+          className={`flex flex-col items-center justify-center gap-0.5 py-2.5 text-[11px] font-bold ${
             mobileTab === 'tone' ? skin.accentTextClass : skin.textMutedClass
           }`}
         >
           <Sliders className="h-4 w-4" />
-          Tone & Âm Ly
+          Tone & Auto
+        </button>
+        <button
+          type="button"
+          onClick={() => setMobileTab('dj')}
+          className={`flex flex-col items-center justify-center gap-0.5 py-2.5 text-[11px] font-bold ${
+            mobileTab === 'dj' ? skin.accentTextClass : skin.textMutedClass
+          }`}
+        >
+          <Disc3 className="h-4 w-4" />
+          DJ & Trống
+        </button>
+        <button
+          type="button"
+          onClick={() => setPhoneMicOpen(true)}
+          className={`flex flex-col items-center justify-center gap-0.5 py-2.5 text-[11px] font-bold ${
+            phoneMicConnected ? 'text-emerald-400' : skin.textMutedClass
+          }`}
+        >
+          <Smartphone className={`h-4 w-4 ${phoneMicConnected ? 'animate-pulse' : ''}`} />
+          {phoneMicConnected ? 'Mic: LIVE' : 'Mic ĐT'}
         </button>
       </nav>
 

@@ -20,7 +20,7 @@ import { ElectronicDrumPad } from './ElectronicDrumPad';
 
 interface DjProConsoleProps {
   meterFrame: MeterFrame;
-  mobileTab: 'stage' | 'tone';
+  mobileTab: 'stage' | 'tone' | 'dj';
   stageNode: React.ReactNode;
   toneNode: React.ReactNode;
 }
@@ -277,12 +277,16 @@ export const DjProConsole: React.FC<DjProConsoleProps> = ({
   const jogGlow = 0.25 + Math.min(0.75, meterFrame.masterLevel * 1.1);
 
   const stageVis = mobileTab === 'stage' ? 'block' : 'hidden lg:block';
-  const toneVis = mobileTab === 'tone' ? 'block' : 'hidden lg:block';
+  const djVis = mobileTab === 'dj' ? 'block' : 'hidden lg:block';
+  const mobileToneOnly = mobileTab === 'tone';
 
   return (
     <main className="mx-auto flex w-full max-w-[1600px] flex-1 min-h-0 flex-col gap-2 px-3 py-2 sm:px-4 lg:overflow-hidden">
-      {/* 0. COMPACT 2026 MODEL BAR + SLIM RGB SPECTRUM */}
-      <div className="shrink-0 rounded-xl border border-white/10 bg-[#0b0f18] px-3 py-2 shadow space-y-1.5">
+      {/* Mobile-Only Direct Tone Tab View (so Auto-Tune, 4s Voice Scan & Presets are 1 tap away) */}
+      {mobileToneOnly && <div className="lg:hidden">{toneNode}</div>}
+
+      {/* 0. COMPACT 2026 MODEL BAR + SLIM RGB SPECTRUM (Desktop always, Mobile on DJ tab) */}
+      <div className={`shrink-0 rounded-xl border border-white/10 bg-[#0b0f18] px-3 py-2 shadow space-y-1.5 ${djVis}`}>
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-1.5">
             {DJ_MODELS_2026.map((m) => {
@@ -344,7 +348,7 @@ export const DjProConsole: React.FC<DjProConsoleProps> = ({
 
         {/* CENTER: COMPACT 2026 HARDWARE MIXER */}
         <div
-          className={`lg:col-span-3 min-h-0 flex flex-col justify-between overflow-y-auto rounded-2xl border p-3 shadow-xl gap-2 ${djModel.chassisClass} ${toneVis}`}
+          className={`lg:col-span-3 min-h-0 flex flex-col justify-between overflow-y-auto rounded-2xl border p-3 shadow-xl gap-2 ${djModel.chassisClass} ${djVis}`}
         >
           <div
             className="text-center font-mono text-[10px] font-bold tracking-[0.15em] border-b border-white/10 pb-1"
@@ -562,7 +566,7 @@ export const DjProConsole: React.FC<DjProConsoleProps> = ({
         </div>
 
         {/* DECK B: JOG WHEEL + XY PAD OR FULL TONE PANEL IN-PLACE (ZERO PAGE SCROLL) */}
-        <div className={`lg:col-span-4 min-h-0 flex flex-col ${toneVis}`}>
+        <div className={`lg:col-span-4 min-h-0 flex flex-col ${djVis}`}>
           <div className={`flex h-full min-h-0 flex-col rounded-2xl border p-3 shadow-xl ${djModel.chassisClass}`}>
             <div className="mb-2 flex shrink-0 w-full items-center justify-between text-[10px] font-mono">
               <span className="font-bold" style={{ color: djModel.accentHex }}>
@@ -676,7 +680,7 @@ export const DjProConsole: React.FC<DjProConsoleProps> = ({
       </div>
 
       {/* 3. COMPACT BOTTOM PERFORMANCE DECK: ELECTRONIC DRUMS / 8 DJ FX PADS */}
-      <div className="shrink-0 rounded-xl border border-white/10 bg-[#0b0f18] px-3 py-2 shadow-xl space-y-2">
+      <div className={`shrink-0 rounded-xl border border-white/10 bg-[#0b0f18] px-3 py-2 shadow-xl space-y-2 ${djVis}`}>
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-1.5 rounded-full border border-white/10 bg-black/50 p-1">
             <button

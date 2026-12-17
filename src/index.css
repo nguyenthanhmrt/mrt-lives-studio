@@ -141,3 +141,28 @@ input[type='range'].studio-slider-white::-webkit-slider-thumb {
 .animate-vinyl-slow {
   animation: vinyl-spin 12s linear infinite;
 }
+
+/* Android / Mobile Safe-Area & Touch Ergonomics */
+.safe-top {
+  padding-top: max(0.375rem, env(safe-area-inset-top));
+}
+
+.safe-bottom {
+  padding-bottom: max(0.5rem, env(safe-area-inset-bottom));
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+@media (max-width: 1023px) {
+  input[type='range'].studio-slider::-webkit-slider-thumb {
+    width: 24px;
+    height: 24px;
+    margin-top: -9px;
+  }
+}

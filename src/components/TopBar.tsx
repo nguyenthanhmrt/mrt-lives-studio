@@ -70,10 +70,10 @@ export const TopBar: React.FC<TopBarProps> = ({
   const [hideHeadphoneTip, setHideHeadphoneTip] = useState(false);
 
   return (
-    <header className={`sticky top-0 z-30 shrink-0 border-b backdrop-blur-xl transition-colors ${skin.headerClass}`}>
+    <header className={`sticky top-0 z-30 shrink-0 border-b backdrop-blur-xl transition-colors safe-top ${skin.headerClass}`}>
       <div className="mx-auto flex max-w-[1600px] items-center justify-between gap-2 px-3 py-1.5 sm:px-5">
         {/* Brand */}
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 shrink-0">
           <div
             className={`flex h-7 w-7 items-center justify-center rounded-lg shadow ${skin.accentBgClass}`}
           >
@@ -81,7 +81,7 @@ export const TopBar: React.FC<TopBarProps> = ({
           </div>
           <div className="leading-none">
             <h1 className={`text-xs font-extrabold tracking-wide sm:text-sm ${skin.textPrimaryClass}`}>
-              MRT LIVES STUDIO
+              MRT LIVES
             </h1>
             <p className={`hidden text-[10px] sm:block ${skin.textMutedClass}`}>
               {skin.name}
@@ -89,11 +89,11 @@ export const TopBar: React.FC<TopBarProps> = ({
           </div>
         </div>
 
-        {/* Center Primary Action: Compact Mic Button */}
+        {/* Center Primary Action: Big Touch Mic Button */}
         <button
           type="button"
           onClick={onToggleMic}
-          className={`flex items-center gap-2 rounded-full px-4 py-1.5 text-xs font-bold tracking-wide transition cursor-pointer ${
+          className={`flex items-center gap-1.5 rounded-full px-3.5 py-2 lg:py-1.5 text-xs font-bold tracking-wide transition cursor-pointer shrink-0 ${
             micActive
               ? `${skin.accentBgClass} shadow-md`
               : `${skin.subCardClass} ${skin.textPrimaryClass} border`
@@ -107,56 +107,16 @@ export const TopBar: React.FC<TopBarProps> = ({
           ) : (
             <MicOff className={`h-3.5 w-3.5 ${skin.textMutedClass}`} />
           )}
-          {micActive ? 'Micro Đang Hát' : 'Bật Micro'}
+          {micActive ? 'Micro LIVE' : 'Bật Micro'}
           {micActive && <Mic className="h-3.5 w-3.5" />}
         </button>
 
-        {/* Right Utility Actions */}
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={onOpenPhoneMic}
-            className={`flex items-center gap-1.5 rounded-full border px-3 py-2 text-xs font-bold transition cursor-pointer ${
-              phoneMicConnected
-                ? 'border-emerald-400 bg-emerald-500 text-zinc-950 shadow-md shadow-emerald-500/30'
-                : `${skin.subCardClass} ${skin.textPrimaryClass}`
-            }`}
-            title="Biến điện thoại thành Micro không dây qua Wi-Fi"
-          >
-            <Smartphone className={`h-3.5 w-3.5 ${phoneMicConnected ? 'animate-pulse' : skin.accentTextClass}`} />
-            <span className="hidden md:inline">
-              {phoneMicConnected ? 'Mic ĐT: LIVE' : 'Mic ĐT'}
-            </span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setSkin(isDjMode ? 'modern-stage' : 'dj-pro-deck')}
-            className={`flex items-center gap-1.5 rounded-full border px-3 py-2 text-xs font-bold transition cursor-pointer ${
-              isDjMode
-                ? 'border-cyan-400 bg-cyan-400 text-slate-950 shadow-md shadow-cyan-500/30'
-                : `${skin.subCardClass} ${skin.textPrimaryClass}`
-            }`}
-            title="Bật/Tắt nhanh Bàn DJ Pro Deck"
-          >
-            <Disc3 className={`h-3.5 w-3.5 ${isDjMode ? 'animate-vinyl-slow' : skin.accentTextClass}`} />
-            <span className="hidden sm:inline">DJ Deck</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={onOpenSkins}
-            className={`flex items-center gap-1.5 rounded-full border px-3 py-2 text-xs font-semibold transition cursor-pointer ${skin.subCardClass} ${skin.textPrimaryClass}`}
-            title="Chọn 11 giao diện & bố cục"
-          >
-            <Palette className={`h-3.5 w-3.5 ${skin.accentTextClass}`} />
-            <span className="hidden lg:inline">Skins</span>
-          </button>
-
+        {/* Right Utility Actions: Desktop full row; Mobile quick Record + Sources */}
+        <div className="flex items-center gap-1.5">
           <button
             type="button"
             onClick={onToggleRecord}
-            className={`flex items-center gap-1.5 rounded-full px-3 py-2 text-xs font-semibold transition cursor-pointer border ${
+            className={`flex items-center gap-1.5 rounded-full px-3 py-2 lg:py-1.5 text-xs font-semibold transition cursor-pointer border shrink-0 ${
               recording
                 ? 'border-rose-500 bg-rose-500 text-white shadow-lg shadow-rose-500/30 animate-pulse'
                 : `${skin.subCardClass} ${skin.textPrimaryClass}`
@@ -175,45 +135,129 @@ export const TopBar: React.FC<TopBarProps> = ({
             )}
           </button>
 
-          <button
-            type="button"
-            onClick={onOpenDevices}
-            className={`relative flex items-center gap-1.5 rounded-full px-3 py-2 text-xs font-semibold transition cursor-pointer border ${
-              hasHfpConflict
-                ? 'border-amber-500/60 bg-amber-500/15 text-amber-300'
-                : `${skin.subCardClass} ${skin.textPrimaryClass}`
-            }`}
-            title="Nguồn Âm Thanh PC / Line-In / 2 Mic & Loa Bluetooth"
-          >
-            {deviceProfile.bluetoothMode.enabled ? (
-              <Bluetooth className={`h-3.5 w-3.5 ${skin.accentTextClass}`} />
-            ) : (
-              <SlidersHorizontal className="h-3.5 w-3.5" />
-            )}
-            <span className="hidden md:inline">Nguồn & BT</span>
-          </button>
+          {/* Desktop-only inline pills (on Mobile these appear cleanly in Row 2 below) */}
+          <div className="hidden lg:flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={onOpenPhoneMic}
+              className={`flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-bold transition cursor-pointer ${
+                phoneMicConnected
+                  ? 'border-emerald-400 bg-emerald-500 text-zinc-950 shadow-md shadow-emerald-500/30'
+                  : `${skin.subCardClass} ${skin.textPrimaryClass}`
+              }`}
+              title="Biến điện thoại thành Micro không dây qua Wi-Fi"
+            >
+              <Smartphone className={`h-3.5 w-3.5 ${phoneMicConnected ? 'animate-pulse' : skin.accentTextClass}`} />
+              <span>{phoneMicConnected ? 'Mic ĐT: LIVE' : 'Mic ĐT'}</span>
+            </button>
 
-          <button
-            type="button"
-            onClick={onOpenUpdate}
-            className={`relative flex items-center gap-1.5 rounded-full border px-2.5 py-2 text-xs font-semibold transition cursor-pointer ${skin.subCardClass} ${skin.textPrimaryClass}`}
-            title="Kiểm tra cập nhật từ GitHub"
-          >
-            <CloudDownload className="h-3.5 w-3.5 text-emerald-400" />
-            {hasUpdate && (
-              <span className="absolute -right-0.5 -top-0.5 h-2.5 w-2.5 rounded-full bg-emerald-400 ring-2 ring-zinc-950" />
-            )}
-          </button>
+            <button
+              type="button"
+              onClick={() => setSkin(isDjMode ? 'modern-stage' : 'dj-pro-deck')}
+              className={`flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-bold transition cursor-pointer ${
+                isDjMode
+                  ? 'border-cyan-400 bg-cyan-400 text-slate-950 shadow-md shadow-cyan-500/30'
+                  : `${skin.subCardClass} ${skin.textPrimaryClass}`
+              }`}
+            >
+              <Disc3 className={`h-3.5 w-3.5 ${isDjMode ? 'animate-vinyl-slow' : skin.accentTextClass}`} />
+              <span>DJ Deck</span>
+            </button>
 
-          <button
-            type="button"
-            onClick={onOpenCommercial}
-            className={`flex items-center gap-1.5 rounded-full border px-3 py-2 text-xs font-semibold transition cursor-pointer ${skin.accentBorderClass} ${skin.accentTextClass}`}
-          >
-            <Rocket className="h-3.5 w-3.5" />
-            <span className="hidden xl:inline">Thương Mại</span>
-          </button>
+            <button
+              type="button"
+              onClick={onOpenSkins}
+              className={`flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-semibold transition cursor-pointer ${skin.subCardClass} ${skin.textPrimaryClass}`}
+            >
+              <Palette className={`h-3.5 w-3.5 ${skin.accentTextClass}`} />
+              <span>Skins</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={onOpenDevices}
+              className={`relative flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-semibold transition cursor-pointer border ${
+                hasHfpConflict
+                  ? 'border-amber-500/60 bg-amber-500/15 text-amber-300'
+                  : `${skin.subCardClass} ${skin.textPrimaryClass}`
+              }`}
+            >
+              {deviceProfile.bluetoothMode.enabled ? (
+                <Bluetooth className={`h-3.5 w-3.5 ${skin.accentTextClass}`} />
+              ) : (
+                <SlidersHorizontal className="h-3.5 w-3.5" />
+              )}
+              <span>Nguồn & BT</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={onOpenUpdate}
+              className={`relative flex items-center gap-1.5 rounded-full border px-2.5 py-1.5 text-xs font-semibold transition cursor-pointer ${skin.subCardClass} ${skin.textPrimaryClass}`}
+              title="Kiểm tra cập nhật từ GitHub"
+            >
+              <CloudDownload className="h-3.5 w-3.5 text-emerald-400" />
+              {hasUpdate && (
+                <span className="absolute -right-0.5 -top-0.5 h-2.5 w-2.5 rounded-full bg-emerald-400 ring-2 ring-zinc-950" />
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={onOpenCommercial}
+              className={`flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-semibold transition cursor-pointer ${skin.accentBorderClass} ${skin.accentTextClass}`}
+            >
+              <Rocket className="h-3.5 w-3.5" />
+              <span className="hidden xl:inline">Thương Mại</span>
+            </button>
+          </div>
         </div>
+      </div>
+
+      {/* Mobile-Only Scrollable Quick Tool Strip (Every button 100% reachable on 360px+ phones) */}
+      <div className="flex lg:hidden items-center gap-1.5 overflow-x-auto no-scrollbar border-t border-white/[0.06] px-3 py-1.5">
+        <button
+          type="button"
+          onClick={onOpenDevices}
+          className={`flex shrink-0 items-center gap-1.5 rounded-full border px-3 py-1.5 text-[11px] font-bold ${
+            hasHfpConflict
+              ? 'border-amber-500/60 bg-amber-500/15 text-amber-300'
+              : `${skin.subCardClass} ${skin.textPrimaryClass}`
+          }`}
+        >
+          <Bluetooth className={`h-3.5 w-3.5 ${skin.accentTextClass}`} />
+          Nguồn & BT
+        </button>
+
+        <button
+          type="button"
+          onClick={onOpenSkins}
+          className={`flex shrink-0 items-center gap-1.5 rounded-full border px-3 py-1.5 text-[11px] font-bold ${skin.subCardClass} ${skin.textPrimaryClass}`}
+        >
+          <Palette className={`h-3.5 w-3.5 ${skin.accentTextClass}`} />
+          11 Skins
+        </button>
+
+        <button
+          type="button"
+          onClick={onOpenUpdate}
+          className={`relative flex shrink-0 items-center gap-1.5 rounded-full border px-3 py-1.5 text-[11px] font-bold ${skin.subCardClass} ${skin.textPrimaryClass}`}
+        >
+          <CloudDownload className="h-3.5 w-3.5 text-emerald-400" />
+          Cập nhật
+          {hasUpdate && (
+            <span className="h-2 w-2 rounded-full bg-emerald-400" />
+          )}
+        </button>
+
+        <button
+          type="button"
+          onClick={onOpenCommercial}
+          className={`flex shrink-0 items-center gap-1.5 rounded-full border px-3 py-1.5 text-[11px] font-bold ${skin.accentBorderClass} ${skin.accentTextClass}`}
+        >
+          <Rocket className="h-3.5 w-3.5" />
+          Thương Mại
+        </button>
       </div>
 
       {/* Headphone Advice Banner when Mic or Recording is active */}

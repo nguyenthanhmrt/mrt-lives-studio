@@ -8,7 +8,7 @@ interface SkinChassisLayoutProps {
   skin: SkinConfig;
   meterFrame: MeterFrame;
   presetName: string;
-  mobileTab: 'stage' | 'tone';
+  mobileTab: 'stage' | 'tone' | 'dj';
   stageNode: React.ReactNode;
   toneNode: React.ReactNode;
 }
@@ -25,8 +25,8 @@ export const SkinChassisLayout: React.FC<SkinChassisLayoutProps> = ({
   const toneVis = mobileTab === 'tone' ? 'block' : 'hidden lg:block';
   const pulseScale = 1 + Math.min(0.14, meterFrame.masterLevel * 0.22);
 
-  // 0. PIONEER DJ PRO DECK — Full Hardware DJ Controller with Jog Wheel, Vertical Faders, LED VU & 8 RGB Pads
-  if (skin.layout === 'dj-pro-deck') {
+  // 0. PIONEER DJ PRO DECK — Full Hardware DJ Controller (or whenever user taps "DJ & Trống" on mobile)
+  if (skin.layout === 'dj-pro-deck' || mobileTab === 'dj') {
     return (
       <DjProConsole
         meterFrame={meterFrame}
